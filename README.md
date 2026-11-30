@@ -83,6 +83,22 @@ functions, which is done by editing vdd_settings.xml. You should be able to loca
 For more information about manual installation, uninstallation and "personalization", please check out the [Wiki](https://github.com/VirtualDrivers/Virtual-Display-Driver/wiki) here on 
 the project GitHub repository. If you are into tinkering, check out the Powershell scripts in [Community scripts](https://github.com/VirtualDrivers/Virtual-Display-Driver/tree/master/Community%20Scripts).
 
+### Starting without a monitor (on-demand monitors)
+
+By default the driver creates `<count>` monitors when it starts. Set `<count>0</count>` in `vdd_settings.xml` to start
+with no monitor at all, so nothing shows up in Display settings or Win+P while the virtual display is not in use.
+An application (for example a game-streaming host) can then plug a monitor in and out at runtime through the
+control pipe `\\.\pipe\MTTVirtualDisplayPipe`, without reloading the driver:
+
+| Command | Effect | Reply |
+| :--- | :--- | :--- |
+| `ATTACH` | If no monitor is attached, plugs in `<count>` monitors (one when `<count>` is 0). Does nothing if monitors are already attached. | `ATTACHED` or `ERROR` |
+| `DETACH` | Unplugs every attached monitor. Does nothing if none is attached. Windows moves open windows to the remaining displays. | `DETACHED` or `ERROR` |
+
+Commands are sent as UTF-16 text, like the existing pipe commands (`PING`, `RELOAD_DRIVER`, ...). If pipe logging is
+enabled, log lines may arrive before the reply. `ATTACH` uses the settings that were loaded when the driver started;
+monitors created by `ATTACH` behave the same as monitors created at startup.
+
 ## 🤔 Comparison with other IDDs
 
 The table below shows a comparison with other popular Indirect Display Driver

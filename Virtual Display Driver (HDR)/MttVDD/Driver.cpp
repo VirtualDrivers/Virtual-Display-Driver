@@ -54,6 +54,11 @@ bool g_Running = true;
 mutex g_Mutex;
 HANDLE g_pipeHandle = INVALID_HANDLE_VALUE;
 
+// Device context used by the ATTACH / DETACH pipe commands. Set in FinishInit, cleared in the destructor.
+// g_DeviceContextMutex also serializes monitor creation/departure between the pipe thread and IddCx callbacks.
+Microsoft::IndirectDisp::IndirectDeviceContext* g_DeviceContext = nullptr;
+mutex g_DeviceContextMutex;
+
 using namespace std;
 using namespace Microsoft::IndirectDisp;
 using namespace Microsoft::WRL;
@@ -2250,6 +2255,30 @@ void HandleClient(HANDLE hPipe) {
 			WriteFile(hPipe, settingsResponse.c_str(), bytesToWrite, &bytesWritten, NULL);
 
 		}
+		else if (wcsncmp(buffer, L"ATTACH", 6) == 0) {
+			// Plug the configured virtual monitor(s) in without reinitializing the adapter.
+			vddlog("c", "Attaching virtual monitor(s)");
+			bool ok = false;
+			{
+				lock_guard<mutex> lock(g_DeviceContextMutex);
+				if (g_DeviceContext) {
+					ok = g_DeviceContext->AttachMonitors();
+				}
+			}
+			SendToPipe(ok ? "ATTACHED" : "ERROR");
+		}
+		else if (wcsncmp(buffer, L"DETACH", 6) == 0) {
+			// Unplug all virtual monitors. The adapter stays loaded, so a later ATTACH is fast.
+			vddlog("c", "Detaching virtual monitor(s)");
+			bool ok = false;
+			{
+				lock_guard<mutex> lock(g_DeviceContextMutex);
+				if (g_DeviceContext) {
+					ok = g_DeviceContext->DetachMonitors();
+				}
+			}
+			SendToPipe(ok ? "DETACHED" : "ERROR");
+		}
 		else if (wcsncmp(buffer, L"PING", 4) == 0) {
 			SendToPipe("PONG");
 			vddlog("p", "Heartbeat Ping");
@@ -2599,8 +2628,8 @@ void loadSettings() {
 				if (currentElement == L"count") {
 					monitorcount = stoi(wstring(pwszValue, cwchValue));
 					if (monitorcount == 0) {
-						monitorcount = 1;
-						vddlog("i", "Loading singular monitor (Monitor Count is not valid)");
+						// No monitor at startup. Monitors are plugged in later with the ATTACH pipe command.
+						vddlog("i", "Monitor count is 0: starting without monitors (use ATTACH to add one)");
 					}
 				}
 				else if (currentElement == L"friendlyname") {
@@ -3665,6 +3694,13 @@ IndirectDeviceContext::IndirectDeviceContext(_In_ WDFDEVICE WdfDevice) :
 
 IndirectDeviceContext::~IndirectDeviceContext()
 {
+	{
+		lock_guard<mutex> lock(g_DeviceContextMutex);
+		if (g_DeviceContext == this) {
+			g_DeviceContext = nullptr;
+		}
+	}
+
 	stringstream logStream;
 	std::map<IDDCX_MONITOR, std::unique_ptr<SwapChainProcessor>> processingThreads;
 
@@ -3708,7 +3744,8 @@ void IndirectDeviceContext::InitAdapter()
 	}
 
 	// Declare basic feature support for the adapter (required)
-	AdapterCaps.MaxMonitorsSupported = numVirtualDisplays;
+	// With <count>0</count> the adapter still has to support one monitor so that ATTACH can add it later.
+	AdapterCaps.MaxMonitorsSupported = numVirtualDisplays > 0 ? numVirtualDisplays : 1;
 	AdapterCaps.EndPointDiagnostics.Size = sizeof(AdapterCaps.EndPointDiagnostics);
 	AdapterCaps.EndPointDiagnostics.GammaSupport = IDDCX_FEATURE_IMPLEMENTATION_NONE;
 	AdapterCaps.EndPointDiagnostics.TransmissionType = IDDCX_TRANSMISSION_TYPE_WIRED_OTHER;
@@ -3774,11 +3811,55 @@ void IndirectDeviceContext::InitAdapter()
 
 void IndirectDeviceContext::FinishInit()
 {
+	lock_guard<mutex> lock(g_DeviceContextMutex);
+	g_DeviceContext = this;
+	m_Monitors.clear(); // Monitors of a previous adapter instance are gone after re-initialization
 	Options.Adapter.apply(m_Adapter);
 	vddlog("i", "Applied Adapter configs.");
 	for (unsigned int i = 0; i < numVirtualDisplays; i++) {
 		CreateMonitor(i);
 	}
+}
+
+// Plugs in the configured number of monitors (at least one) if none is attached.
+// Does nothing if monitors are already attached. Call with g_DeviceContextMutex held.
+bool IndirectDeviceContext::AttachMonitors()
+{
+	if (!m_Monitors.empty()) {
+		vddlog("i", "Monitor(s) already attached");
+		return true;
+	}
+	if (m_Adapter == nullptr) {
+		vddlog("e", "Cannot attach monitor: adapter is not initialized");
+		return false;
+	}
+	unsigned int count = numVirtualDisplays > 0 ? numVirtualDisplays : 1;
+	for (unsigned int i = 0; i < count; i++) {
+		CreateMonitor(i);
+	}
+	return !m_Monitors.empty();
+}
+
+// Reports departure of every attached monitor. Succeeds if none is attached.
+// Call with g_DeviceContextMutex held.
+bool IndirectDeviceContext::DetachMonitors()
+{
+	bool ok = true;
+	for (IDDCX_MONITOR monitor : m_Monitors) {
+		NTSTATUS Status = IddCxMonitorDeparture(monitor);
+		if (NT_SUCCESS(Status)) {
+			vddlog("d", "Monitor departure successfully reported.");
+		}
+		else {
+			stringstream ss;
+			ss << "Failed to report monitor departure. Status: " << Status;
+			vddlog("e", ss.str().c_str());
+			ok = false;
+		}
+	}
+	// The monitor objects must not be used after departure, even if it failed.
+	m_Monitors.clear();
+	return ok;
 }
 
 void IndirectDeviceContext::CreateMonitor(unsigned int index) {
@@ -3857,6 +3938,7 @@ void IndirectDeviceContext::CreateMonitor(unsigned int index) {
 		if (NT_SUCCESS(Status))
 		{
 			vddlog("d", "Monitor arrival successfully reported.");
+			m_Monitors.push_back(MonitorCreateOut.MonitorObject);
 		}
 		else
 		{
