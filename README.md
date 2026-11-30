@@ -99,6 +99,10 @@ Commands are sent as UTF-16 text, like the existing pipe commands (`PING`, `RELO
 enabled, log lines may arrive before the reply. `ATTACH` uses the settings that were loaded when the driver started;
 monitors created by `ATTACH` behave the same as monitors created at startup.
 
+The driver remembers the last `ATTACH`/`DETACH`: when Windows re-initializes the adapter (for example after sleep,
+or after `RELOAD_DRIVER`), an attached monitor is plugged back in and a detached one stays unplugged. Until the first
+`ATTACH` or `DETACH`, `<count>` decides as before.
+
 ## 🤔 Comparison with other IDDs
 
 The table below shows a comparison with other popular Indirect Display Driver

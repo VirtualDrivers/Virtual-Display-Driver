@@ -58,6 +58,10 @@ HANDLE g_pipeHandle = INVALID_HANDLE_VALUE;
 // g_DeviceContextMutex also serializes monitor creation/departure between the pipe thread and IddCx callbacks.
 Microsoft::IndirectDisp::IndirectDeviceContext* g_DeviceContext = nullptr;
 mutex g_DeviceContextMutex;
+// Last ATTACH/DETACH request. The adapter is re-initialized on every D0 entry (e.g. after sleep), which drops all
+// monitors; FinishInit uses this to restore the state the client asked for instead of the startup <count>.
+enum class AttachRequest { None, Attached, Detached };
+AttachRequest g_AttachRequest = AttachRequest::None;
 
 using namespace std;
 using namespace Microsoft::IndirectDisp;
@@ -2261,6 +2265,7 @@ void HandleClient(HANDLE hPipe) {
 			bool ok = false;
 			{
 				lock_guard<mutex> lock(g_DeviceContextMutex);
+				g_AttachRequest = AttachRequest::Attached;
 				if (g_DeviceContext) {
 					ok = g_DeviceContext->AttachMonitors();
 				}
@@ -2273,6 +2278,7 @@ void HandleClient(HANDLE hPipe) {
 			bool ok = false;
 			{
 				lock_guard<mutex> lock(g_DeviceContextMutex);
+				g_AttachRequest = AttachRequest::Detached;
 				if (g_DeviceContext) {
 					ok = g_DeviceContext->DetachMonitors();
 				}
@@ -3816,7 +3822,15 @@ void IndirectDeviceContext::FinishInit()
 	m_Monitors.clear(); // Monitors of a previous adapter instance are gone after re-initialization
 	Options.Adapter.apply(m_Adapter);
 	vddlog("i", "Applied Adapter configs.");
-	for (unsigned int i = 0; i < numVirtualDisplays; i++) {
+	// After ATTACH/DETACH, keep that state across re-initialization (e.g. after sleep); otherwise use <count>.
+	unsigned int startupMonitors = numVirtualDisplays;
+	if (g_AttachRequest == AttachRequest::Attached && startupMonitors == 0) {
+		startupMonitors = 1;
+	}
+	else if (g_AttachRequest == AttachRequest::Detached) {
+		startupMonitors = 0;
+	}
+	for (unsigned int i = 0; i < startupMonitors; i++) {
 		CreateMonitor(i);
 	}
 }
