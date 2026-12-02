@@ -352,6 +352,12 @@
       <DateStamp>10/16/2024</DateStamp>
     </Inf>
   </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(VddDriverDate)' != '' And '$(VddDriverVersion)' != ''">
+    <Inf>
+      <DateStamp>$(VddDriverDate)</DateStamp>
+      <TimeStamp>$(VddDriverVersion)</TimeStamp>
+    </Inf>
+  </ItemDefinitionGroup>
   <ItemGroup>
     <FilesToPackage Include="$(TargetPath)" />
   </ItemGroup>
