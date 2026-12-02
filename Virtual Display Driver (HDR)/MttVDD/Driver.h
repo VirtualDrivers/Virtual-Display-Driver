@@ -1,5 +1,8 @@
 #pragma once
 
+#include <atomic>
+#include <list>
+
 #define NOMINMAX
 #include <windows.h>
 #include <bugcodes.h>
@@ -71,21 +74,28 @@ namespace Microsoft
         class SwapChainProcessor
         {
         public:
-            SwapChainProcessor(IDDCX_SWAPCHAIN hSwapChain, std::shared_ptr<Direct3DDevice> Device, HANDLE NewFrameEvent);
+            SwapChainProcessor(IDDCX_SWAPCHAIN SwapChain, LUID RenderAdapter);
+            bool Start(HANDLE NewFrameEvent);
+            void RequestStop();
+            void StopForUnassign();
+            bool HasExited() const;
             ~SwapChainProcessor();
 
         private:
             static DWORD CALLBACK RunThread(LPVOID Argument);
 
             void Run();
-            void RunCore();
+            void RunCore(const Direct3DDevice& Device);
 
-        public:
+            enum class State { Initializing, Processing, UnassignedBeforeProcessing, Unassigned, Releasing };
+
             IDDCX_SWAPCHAIN m_hSwapChain;
-            std::shared_ptr<Direct3DDevice> m_Device;
-            HANDLE m_hAvailableBufferEvent;
+            LUID m_RenderAdapter;
+            std::atomic<State> m_State{State::Initializing};
+            Microsoft::WRL::Wrappers::Event m_hAvailableBufferEvent;
             Microsoft::WRL::Wrappers::Thread m_hThread;
             Microsoft::WRL::Wrappers::Event m_hTerminateEvent;
+            Microsoft::WRL::Wrappers::Event m_hFrameLoopStopped;
         };
 
         /// <summary>
@@ -115,7 +125,7 @@ namespace Microsoft
 
             void CreateMonitor(unsigned int index);
 
-            void AssignSwapChain(IDDCX_MONITOR Monitor, IDDCX_SWAPCHAIN SwapChain, LUID RenderAdapter, HANDLE NewFrameEvent);
+            NTSTATUS AssignSwapChain(IDDCX_MONITOR Monitor, IDDCX_SWAPCHAIN SwapChain, LUID RenderAdapter, HANDLE NewFrameEvent);
             void UnassignSwapChain(IDDCX_MONITOR Monitor);
 
         protected:
@@ -125,7 +135,11 @@ namespace Microsoft
             IDDCX_MONITOR m_Monitor;
             IDDCX_MONITOR m_Monitor2;
 
-            std::map<IDDCX_MONITOR, std::unique_ptr<SwapChainProcessor>> m_ProcessingThreads;
+            using ProcessorList = std::list<std::pair<IDDCX_MONITOR, SwapChainProcessor>>;
+            void RetireProcessor(ProcessorList::iterator Processor);
+            void ReapRetiredProcessors();
+            ProcessorList m_ProcessingThreads;
+            ProcessorList m_RetiredProcessors;
             std::mutex m_ProcessingThreadsMutex;
 
         public:
@@ -136,7 +150,7 @@ namespace Microsoft
             static std::map<LUID, std::shared_ptr<Direct3DDevice>, LuidComparator> s_DeviceCache;
             static std::mutex s_DeviceCacheMutex;
             static std::shared_ptr<Direct3DDevice> GetOrCreateDevice(LUID RenderAdapter);
-            static void CleanupExpiredDevices();
+            friend class SwapChainProcessor;
         };
     }
 }
