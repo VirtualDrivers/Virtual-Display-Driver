@@ -118,6 +118,12 @@ namespace Microsoft
             void AssignSwapChain(IDDCX_MONITOR Monitor, IDDCX_SWAPCHAIN SwapChain, LUID RenderAdapter, HANDLE NewFrameEvent);
             void UnassignSwapChain(IDDCX_MONITOR Monitor);
 
+        private:
+            // Keep Direct3D releases in WDF device cleanup, after the monitor workers stop.
+            std::mutex m_DeviceCacheMutex;
+            std::map<LUID, std::shared_ptr<Direct3DDevice>, LuidComparator> m_DeviceCache;
+            std::shared_ptr<Direct3DDevice> GetOrCreateDevice(LUID RenderAdapter);
+
         protected:
 
             WDFDEVICE m_WdfDevice;
@@ -131,12 +137,6 @@ namespace Microsoft
         public:
             static const DISPLAYCONFIG_VIDEO_SIGNAL_INFO s_KnownMonitorModes[];
             static std::vector<BYTE> s_KnownMonitorEdid;
-
-        private:
-            static std::map<LUID, std::shared_ptr<Direct3DDevice>, LuidComparator> s_DeviceCache;
-            static std::mutex s_DeviceCacheMutex;
-            static std::shared_ptr<Direct3DDevice> GetOrCreateDevice(LUID RenderAdapter);
-            static void CleanupExpiredDevices();
         };
     }
 }
