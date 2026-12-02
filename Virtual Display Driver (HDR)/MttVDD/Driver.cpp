@@ -39,6 +39,8 @@ Environment:
 #include <cwchar>
 #include <map>
 #include <set>
+#include <tuple>
+#include <new>
 
 
 
@@ -3083,186 +3085,95 @@ HRESULT Direct3DDevice::Init()
 
 #pragma region SwapChainProcessor
 
-SwapChainProcessor::SwapChainProcessor(IDDCX_SWAPCHAIN hSwapChain, shared_ptr<Direct3DDevice> Device, HANDLE NewFrameEvent)
-	: m_hSwapChain(hSwapChain), m_Device(Device), m_hAvailableBufferEvent(NewFrameEvent)
+SwapChainProcessor::SwapChainProcessor(IDDCX_SWAPCHAIN SwapChain, LUID RenderAdapter)
+	: m_hSwapChain(SwapChain), m_RenderAdapter(RenderAdapter)
 {
-	stringstream logStream;
+}
 
-	logStream << "Constructing SwapChainProcessor:"
-		<< "\n  SwapChain Handle: " << static_cast<void*>(hSwapChain)
-		<< "\n  Device Pointer: " << static_cast<void*>(Device.get())
-		<< "\n  NewFrameEvent Handle: " << NewFrameEvent;
-	vddlog("d", logStream.str().c_str());
-
-	m_hTerminateEvent.Attach(CreateEvent(nullptr, FALSE, FALSE, nullptr));
+bool SwapChainProcessor::Start(HANDLE NewFrameEvent)
+{
+	m_hTerminateEvent.Attach(CreateEvent(nullptr, TRUE, FALSE, nullptr));
 	if (!m_hTerminateEvent.Get())
 	{
-		logStream.str("");
-		logStream << "Failed to create terminate event. GetLastError: " << GetLastError();
-		vddlog("e", logStream.str().c_str());
-	}
-	else
-	{
-		logStream.str("");
-		logStream << "Terminate event created successfully.";
-		vddlog("d", logStream.str().c_str());
+		return false;
 	}
 
-	// Immediately create and run the swap-chain processing thread, passing 'this' as the thread parameter
+	// IddCx owns the notification handle passed to the callback. Keep our own handle for the worker.
+	HANDLE frameEvent = nullptr;
+	const HANDLE process = GetCurrentProcess();
+	if (!DuplicateHandle(process, NewFrameEvent, process, &frameEvent, SYNCHRONIZE, FALSE, 0))
+	{
+		return false;
+	}
+	m_hAvailableBufferEvent.Attach(frameEvent);
+
+	WdfObjectReferenceWithTag(m_hSwapChain, this);
 	m_hThread.Attach(CreateThread(nullptr, 0, RunThread, this, 0, nullptr));
 	if (!m_hThread.Get())
 	{
-		logStream.str("");
-		logStream << "Failed to create swap-chain processing thread. GetLastError: " << GetLastError();
-		vddlog("e", logStream.str().c_str());
+		WdfObjectDereferenceWithTag(m_hSwapChain, this);
+		return false;
 	}
-	else
-	{
-		logStream.str("");
-		logStream << "Swap-chain processing thread created and started successfully.";
-		vddlog("d", logStream.str().c_str());
-	}
+
+	return true;
 }
 
 SwapChainProcessor::~SwapChainProcessor()
 {
-	stringstream logStream;
-
-	logStream << "Destructing SwapChainProcessor:";
-
-	vddlog("d", logStream.str().c_str());
-	// Alert the swap-chain processing thread to terminate
-	//SetEvent(m_hTerminateEvent.Get()); changed for error handling + log purposes 
-
-	if (SetEvent(m_hTerminateEvent.Get()))
-	{
-		logStream.str(""); 
-		logStream << "Terminate event signaled successfully.";
-		vddlog("d", logStream.str().c_str());
-	}
-	else
-	{
-		logStream.str(""); 
-		logStream << "Failed to signal terminate event. GetLastError: " << GetLastError();
-		vddlog("e", logStream.str().c_str());
-	}
-
 	if (m_hThread.Get())
 	{
-		// Wait for the thread to terminate
-		DWORD waitResult = WaitForSingleObject(m_hThread.Get(), INFINITE);
-		switch (waitResult)
-		{
-		case WAIT_OBJECT_0:
-			logStream.str(""); 
-			logStream << "Thread terminated successfully.";
-			vddlog("d", logStream.str().c_str());
-			break;
-		case WAIT_ABANDONED:
-			logStream.str(""); 
-			logStream << "Thread wait was abandoned. GetLastError: " << GetLastError();
-			vddlog("e", logStream.str().c_str());
-			break;
-		case WAIT_TIMEOUT:
-			logStream.str(""); 
-			logStream << "Thread wait timed out. This should not happen. GetLastError: " << GetLastError();
-			vddlog("e", logStream.str().c_str());
-			break;
-		default:
-			logStream.str(""); 
-			logStream << "Unexpected result from WaitForSingleObject. GetLastError: " << GetLastError();
-			vddlog("e", logStream.str().c_str());
-			break;
-		}
+		RequestStop();
+		WaitForSingleObject(m_hThread.Get(), INFINITE);
 	}
-	else
-	{
-		logStream.str("");
-		logStream << "No valid thread handle to wait for.";
-		vddlog("e", logStream.str().c_str());
-	}
+}
+
+void SwapChainProcessor::RequestStop()
+{
+	SetEvent(m_hTerminateEvent.Get());
+}
+
+bool SwapChainProcessor::HasExited() const
+{
+	return WaitForSingleObject(m_hThread.Get(), 0) == WAIT_OBJECT_0;
 }
 
 DWORD CALLBACK SwapChainProcessor::RunThread(LPVOID Argument)
 {
-	stringstream logStream;
-
-	logStream << "RunThread started. Argument: " << Argument;
-	vddlog("d", logStream.str().c_str());
-
-	reinterpret_cast<SwapChainProcessor*>(Argument)->Run();
+	static_cast<SwapChainProcessor*>(Argument)->Run();
 	return 0;
 }
 
 void SwapChainProcessor::Run()
 {
-	stringstream logStream;
+	DWORD taskIndex = 0;
+	HANDLE task = AvSetMmThreadCharacteristicsW(L"Distribution", &taskIndex);
 
-	logStream << "Run method started.";
-	vddlog("d", logStream.str().c_str());
-
-	// For improved performance, make use of the Multimedia Class Scheduler Service, which will intelligently
-	// prioritize this thread for improved throughput in high CPU-load scenarios.
-	DWORD AvTask = 0;
-	HANDLE AvTaskHandle = AvSetMmThreadCharacteristicsW(L"Distribution", &AvTask);
-
-	if (AvTaskHandle)
+	if (WaitForSingleObject(m_hTerminateEvent.Get(), 0) != WAIT_OBJECT_0)
 	{
-		logStream.str("");
-		logStream << "Multimedia thread characteristics set successfully. AvTask: " << AvTask;
-		vddlog("d", logStream.str().c_str());
-	}
-	else
-	{
-		logStream.str(""); 
-		logStream << "Failed to set multimedia thread characteristics. GetLastError: " << GetLastError();
-		vddlog("e", logStream.str().c_str());
+		auto device = IndirectDeviceContext::GetOrCreateDevice(m_RenderAdapter);
+		if (device)
+		{
+			RunCore(*device);
+		}
+		else
+		{
+			vddlog("e", "Failed to obtain the render device for a swap chain.");
+			WaitForSingleObject(m_hTerminateEvent.Get(), 250);
+		}
 	}
 
-	RunCore();
+	// The driver owns the assigned swap chain. Release it on this worker after it stops using it,
+	// since GPU cleanup can block and must not hold up an IddCx display callback.
+	WdfObjectDelete(m_hSwapChain);
+	WdfObjectDereferenceWithTag(m_hSwapChain, this);
 
-	logStream.str(""); 
-	logStream << "Core processing function RunCore() completed.";
-	vddlog("d", logStream.str().c_str());
-
-	// Always delete the swap-chain object when swap-chain processing loop terminates in order to kick the system to
-	// provide a new swap-chain if necessary.
-	/*
-	WdfObjectDelete((WDFOBJECT)m_hSwapChain);
-	m_hSwapChain = nullptr;   added error handling in so its not called to delete swap chain if its not needed.
-	*/
-	if (m_hSwapChain)
+	if (task)
 	{
-		WdfObjectDelete((WDFOBJECT)m_hSwapChain);
-		logStream.str("");
-		logStream << "Swap-chain object deleted.";
-		vddlog("d", logStream.str().c_str());
-		m_hSwapChain = nullptr;
-	}
-	else
-	{
-		logStream.str("");
-		logStream << "No valid swap-chain object to delete.";
-		vddlog("w", logStream.str().c_str());
-	}
-	/*
-	AvRevertMmThreadCharacteristics(AvTaskHandle);
-	*/ //error handling when reversing multimedia thread characteristics 
-	if (AvRevertMmThreadCharacteristics(AvTaskHandle))
-	{
-		logStream.str(""); 
-		logStream << "Multimedia thread characteristics reverted successfully.";
-		vddlog("d", logStream.str().c_str());
-	}
-	else
-	{
-		logStream.str(""); 
-		logStream << "Failed to revert multimedia thread characteristics. GetLastError: " << GetLastError();
-		vddlog("e", logStream.str().c_str());
+		AvRevertMmThreadCharacteristics(task);
 	}
 }
 
-void SwapChainProcessor::RunCore()
+void SwapChainProcessor::RunCore(const Direct3DDevice& Device)
 {
 	stringstream logStream;
 	DWORD retryDelay = 1;
@@ -3270,9 +3181,13 @@ void SwapChainProcessor::RunCore()
 	int retryCount = 0;
 	const int maxRetries = 5;
 
-	// Get the DXGI device interface
+	if (WaitForSingleObject(m_hTerminateEvent.Get(), 0) == WAIT_OBJECT_0)
+	{
+		return;
+	}
+
 	ComPtr<IDXGIDevice> DxgiDevice;
-	HRESULT hr = m_Device->Device.As(&DxgiDevice);
+	HRESULT hr = Device.Device.As(&DxgiDevice);
 	if (FAILED(hr))
 	{
 		logStream << "Failed to get DXGI device interface. HRESULT: " << hr;
@@ -3282,12 +3197,6 @@ void SwapChainProcessor::RunCore()
 	logStream << "DXGI device interface obtained successfully.";
 	//vddlog("d", logStream.str().c_str());
 
-
-	// Validate that our device is still valid before setting it
-	if (!m_Device || !m_Device->Device) {
-		vddlog("e", "Direct3DDevice became invalid during SwapChain processing");
-		return;
-	}
 
 	IDARG_IN_SWAPCHAINSETDEVICE SetDevice = {};
 	SetDevice.pDevice = DxgiDevice.Get();
@@ -3307,8 +3216,8 @@ void SwapChainProcessor::RunCore()
 	logStream << "Starting buffer acquisition and release loop.";
 	//vddlog("d", logStream.str().c_str());
 
-	// Acquire and release buffers in a loop
-	for (;;)
+	// Stop even when the producer keeps supplying frames without an E_PENDING wait.
+	while (WaitForSingleObject(m_hTerminateEvent.Get(), 0) != WAIT_OBJECT_0)
 	{
 		ComPtr<IDXGIResource> AcquiredBuffer;
 
@@ -3332,50 +3241,18 @@ void SwapChainProcessor::RunCore()
 		logStream.str("");
 		if (hr == E_PENDING)
 		{
-			HANDLE waitHandles[2] = {};
-			DWORD waitHandleCount = 0;
-
-			if (m_hAvailableBufferEvent != nullptr && m_hAvailableBufferEvent != INVALID_HANDLE_VALUE)
-			{
-				waitHandles[waitHandleCount++] = m_hAvailableBufferEvent;
-			}
-
-			if (m_hTerminateEvent.Get())
-			{
-				waitHandles[waitHandleCount++] = m_hTerminateEvent.Get();
-			}
-
-			if (waitHandleCount == 0)
-			{
-				vddlog("e", "No valid wait handles available while waiting for the next frame.");
-				break;
-			}
-
-			DWORD WaitResult = WaitForMultipleObjects(waitHandleCount, waitHandles, FALSE, INFINITE);
-
-			logStream << "Buffer acquisition pending. WaitResult: " << WaitResult;
-
-			if (WaitResult == WAIT_OBJECT_0)
+			HANDLE waitHandles[] = {m_hTerminateEvent.Get(), m_hAvailableBufferEvent.Get()};
+			const DWORD waitResult = WaitForMultipleObjects(ARRAYSIZE(waitHandles), waitHandles, FALSE, INFINITE);
+			if (waitResult == WAIT_OBJECT_0 + 1)
 			{
 				continue;
 			}
-			else if (waitHandleCount > 1 && WaitResult == WAIT_OBJECT_0 + 1)
+			if (waitResult != WAIT_OBJECT_0)
 			{
-				logStream << "Terminate event signaled. Exiting loop.";
-				break;
-			}
-			else if (waitHandleCount == 1 && waitHandles[0] == m_hTerminateEvent.Get() && WaitResult == WAIT_OBJECT_0)
-			{
-				logStream << "Terminate event signaled. Exiting loop.";
-				break;
-			}
-			else
-			{
-				hr = HRESULT_FROM_WIN32(WaitResult == WAIT_FAILED ? GetLastError() : WaitResult);
-				logStream << "Unexpected wait result. HRESULT: " << hr;
+				logStream << "Swap-chain wait failed. Result: " << waitResult;
 				vddlog("e", logStream.str().c_str());
-				break;
 			}
+			break;
 		}
 		else if (SUCCEEDED(hr))
 		{
@@ -3397,7 +3274,10 @@ void SwapChainProcessor::RunCore()
 			// ==============================
 
 			AcquiredBuffer.Reset();
-			//vddlog("d", "Reset buffer");
+			if (WaitForSingleObject(m_hTerminateEvent.Get(), 0) == WAIT_OBJECT_0)
+			{
+				break;
+			}
 			hr = IddCxSwapChainFinishedProcessingFrame(m_hSwapChain);
 			if (FAILED(hr))
 			{
@@ -3418,7 +3298,10 @@ void SwapChainProcessor::RunCore()
 			{
 				logStream << "DXGI_ERROR_ACCESS_LOST detected. Retry " << (retryCount + 1) << "/" << maxRetries << " after " << retryDelay << "ms delay.";
 				vddlog("w", logStream.str().c_str());
-				Sleep(retryDelay);
+				if (WaitForSingleObject(m_hTerminateEvent.Get(), retryDelay) == WAIT_OBJECT_0)
+				{
+					break;
+				}
 				retryDelay = min(retryDelay * 2, maxRetryDelay);
 				retryCount++;
 				continue;
@@ -3628,28 +3511,6 @@ std::shared_ptr<Direct3DDevice> IndirectDeviceContext::GetOrCreateDevice(LUID Re
 	return Device;
 }
 
-void IndirectDeviceContext::CleanupExpiredDevices()
-{
-	std::lock_guard<std::mutex> lock(s_DeviceCacheMutex);
-	
-	int removed = 0;
-	for (auto it = s_DeviceCache.begin(); it != s_DeviceCache.end();) {
-		// With shared_ptr cache, we only remove null devices (shouldn't happen)
-		if (!it->second) {
-			it = s_DeviceCache.erase(it);
-			removed++;
-		} else {
-			++it;
-		}
-	}
-	
-	if (removed > 0) {
-		stringstream logStream;
-		logStream << "Cleaned up " << removed << " null Direct3DDevice references from cache";
-		vddlog("d", logStream.str().c_str());
-	}
-}
-
 IndirectDeviceContext::IndirectDeviceContext(_In_ WDFDEVICE WdfDevice) :
 	m_WdfDevice(WdfDevice),
 	m_Adapter(nullptr),
@@ -3665,20 +3526,17 @@ IndirectDeviceContext::IndirectDeviceContext(_In_ WDFDEVICE WdfDevice) :
 
 IndirectDeviceContext::~IndirectDeviceContext()
 {
-	stringstream logStream;
-	std::map<IDDCX_MONITOR, std::unique_ptr<SwapChainProcessor>> processingThreads;
-
-	logStream << "Destroying IndirectDeviceContext. Releasing per-monitor processing threads.";
-	vddlog("d", logStream.str().c_str());
-
+	ProcessorList processors;
 	{
 		std::lock_guard<std::mutex> lock(m_ProcessingThreadsMutex);
-		processingThreads.swap(m_ProcessingThreads);
+		processors.splice(processors.end(), m_ProcessingThreads);
+		processors.splice(processors.end(), m_RetiredProcessors);
 	}
 
-	logStream.str("");
-	logStream << "Released " << processingThreads.size() << " monitor processing thread(s).";
-	vddlog("d", logStream.str().c_str());
+	for (auto& entry : processors)
+	{
+		entry.second.RequestStop();
+	}
 }
 
 #define NUM_VIRTUAL_DISPLAYS 1   //What is this even used for ?? Its never referenced
@@ -3873,113 +3731,72 @@ void IndirectDeviceContext::CreateMonitor(unsigned int index) {
 	}
 }
 
-void IndirectDeviceContext::AssignSwapChain(IDDCX_MONITOR Monitor, IDDCX_SWAPCHAIN SwapChain, LUID RenderAdapter, HANDLE NewFrameEvent)
+NTSTATUS IndirectDeviceContext::AssignSwapChain(IDDCX_MONITOR Monitor, IDDCX_SWAPCHAIN SwapChain, LUID RenderAdapter, HANDLE NewFrameEvent)
 {
-	// Only cleanup expired devices periodically, not on every assignment
-	static int assignmentCount = 0;
-	if (++assignmentCount % 10 == 0) {
-		CleanupExpiredDevices();
-	}
-
-	auto Device = GetOrCreateDevice(RenderAdapter);
-	if (!Device)
 	{
-		vddlog("e", "Failed to get or create Direct3DDevice, deleting existing swap-chain.");
-		WdfObjectDelete(SwapChain);
-		return;
-	}
-	else
-	{
-		std::unique_ptr<SwapChainProcessor> previousProcessor;
-		auto newProcessor = std::make_unique<SwapChainProcessor>(SwapChain, Device, NewFrameEvent);
-
+		std::lock_guard<std::mutex> lock(m_ProcessingThreadsMutex);
+		auto previous = std::find_if(m_ProcessingThreads.begin(), m_ProcessingThreads.end(),
+			[Monitor](const auto& entry) { return entry.first == Monitor; });
+		try
 		{
-			std::lock_guard<std::mutex> lock(m_ProcessingThreadsMutex);
-			auto& processorSlot = m_ProcessingThreads[Monitor];
-			previousProcessor = std::move(processorSlot);
-			processorSlot = std::move(newProcessor);
+			m_ProcessingThreads.emplace_front(
+				std::piecewise_construct, std::forward_as_tuple(Monitor), std::forward_as_tuple(SwapChain, RenderAdapter));
+		}
+		catch (const std::bad_alloc&)
+		{
+			return STATUS_GRAPHICS_INDIRECT_DISPLAY_ABANDON_SWAPCHAIN;
 		}
 
-		if (previousProcessor) {
-			vddlog("d", "Replaced existing processing thread for this monitor only.");
+		if (!m_ProcessingThreads.front().second.Start(NewFrameEvent))
+		{
+			m_ProcessingThreads.pop_front();
+			return STATUS_GRAPHICS_INDIRECT_DISPLAY_ABANDON_SWAPCHAIN;
 		}
-		else {
-			vddlog("d", "Created a new processing thread for this monitor.");
+		if (previous != m_ProcessingThreads.end())
+		{
+			RetireProcessor(previous);
 		}
-
-		if (hardwareCursor){
-			HANDLE mouseEvent = CreateEventA(
-				nullptr, 
-				false,   
-				false,   
-				"VirtualDisplayDriverMouse"
-			);
-
-			if (!mouseEvent)
-			{
-				vddlog("e", "Failed to create mouse event. No hardware cursor supported!");
-				return;
-			}
-
-			IDDCX_CURSOR_CAPS cursorInfo = {};
-			cursorInfo.Size = sizeof(cursorInfo);
-			cursorInfo.ColorXorCursorSupport = IDDCX_XOR_CURSOR_SUPPORT_FULL; 
-			cursorInfo.AlphaCursorSupport = alphaCursorSupport;
-
-			cursorInfo.MaxX = CursorMaxX;       //Apparently in most cases 128 is fine but for safe guarding we will go 512, older intel cpus may be limited to 64x64
-			cursorInfo.MaxY = CursorMaxY;
-
-			//DirectXDevice->QueryMaxCursorSize(&cursorInfo.MaxX, &cursorInfo.MaxY);                 Experimental to get max cursor size - THIS IS NTO WORKING CODE
-
-
-			IDARG_IN_SETUP_HWCURSOR hwCursor = {};
-			hwCursor.CursorInfo = cursorInfo;
-			hwCursor.hNewCursorDataAvailable = mouseEvent;
-
-			NTSTATUS Status = IddCxMonitorSetupHardwareCursor(
-				Monitor,
-				&hwCursor
-			);
-
-			if (FAILED(Status))
-			{
-				CloseHandle(mouseEvent); 
-				return;
-			}
-
-			vddlog("d", "Hardware cursor setup completed successfully.");
-		}
-		else {
-			vddlog("d", "Hardware cursor is disabled, Skipped creation.");
-		}
-		// At this point, the swap-chain is set up and the hardware cursor is enabled
-		// Further swap-chain and cursor processing will occur in the new processing thread.
 	}
-}
 
+	if (hardwareCursor)
+	{
+		HANDLE mouseEvent = CreateEventA(nullptr, FALSE, FALSE, "VirtualDisplayDriverMouse");
+		if (!mouseEvent)
+		{
+			return STATUS_SUCCESS;
+		}
+
+		IDARG_IN_SETUP_HWCURSOR cursor = {};
+		cursor.CursorInfo.Size = sizeof(cursor.CursorInfo);
+		cursor.CursorInfo.ColorXorCursorSupport = IDDCX_XOR_CURSOR_SUPPORT_FULL;
+		cursor.CursorInfo.AlphaCursorSupport = alphaCursorSupport;
+		cursor.CursorInfo.MaxX = CursorMaxX;
+		cursor.CursorInfo.MaxY = CursorMaxY;
+		cursor.hNewCursorDataAvailable = mouseEvent;
+		if (!NT_SUCCESS(IddCxMonitorSetupHardwareCursor(Monitor, &cursor)))
+		{
+			CloseHandle(mouseEvent);
+		}
+	}
+	return STATUS_SUCCESS;
+}
 
 void IndirectDeviceContext::UnassignSwapChain(IDDCX_MONITOR Monitor)
 {
-	std::unique_ptr<SwapChainProcessor> processorToStop;
+	std::lock_guard<std::mutex> lock(m_ProcessingThreadsMutex);
+	auto active = std::find_if(m_ProcessingThreads.begin(), m_ProcessingThreads.end(),
+		[Monitor](const auto& entry) { return entry.first == Monitor; });
+	if (active != m_ProcessingThreads.end())
+	{
+		RetireProcessor(active);
+	}
+}
 
-	{
-		std::lock_guard<std::mutex> lock(m_ProcessingThreadsMutex);
-		auto it = m_ProcessingThreads.find(Monitor);
-		if (it != m_ProcessingThreads.end())
-		{
-			processorToStop = std::move(it->second);
-			m_ProcessingThreads.erase(it);
-		}
-	}
-
-	if (processorToStop)
-	{
-		vddlog("i", "Unassigning swapchain for one monitor. Its processing thread will be stopped.");
-	}
-	else
-	{
-		vddlog("w", "UnassignSwapChain called for a monitor without an active processing thread.");
-	}
+void IndirectDeviceContext::RetireProcessor(ProcessorList::iterator Processor)
+{
+	Processor->second.RequestStop();
+	m_RetiredProcessors.splice(m_RetiredProcessors.end(), m_ProcessingThreads, Processor);
+	m_RetiredProcessors.remove_if([](const auto& entry) { return entry.second.HasExited(); });
 }
 
 #pragma endregion
@@ -4218,27 +4035,15 @@ NTSTATUS VirtualDisplayDriverMonitorQueryModes(IDDCX_MONITOR MonitorObject, cons
 _Use_decl_annotations_
 NTSTATUS VirtualDisplayDriverMonitorAssignSwapChain(IDDCX_MONITOR MonitorObject, const IDARG_IN_SETSWAPCHAIN* pInArgs)
 {
-	stringstream logStream;
-	logStream << "Assigning swap chain:"
-		<< "\n  hSwapChain: " << pInArgs->hSwapChain
-		<< "\n  RenderAdapterLuid: " << pInArgs->RenderAdapterLuid.LowPart << "-" << pInArgs->RenderAdapterLuid.HighPart
-		<< "\n  hNextSurfaceAvailable: " << pInArgs->hNextSurfaceAvailable;
-	vddlog("d", logStream.str().c_str());
 	auto* pContext = WdfObjectGet_IndirectDeviceContextWrapper(MonitorObject);
-	pContext->pContext->AssignSwapChain(MonitorObject, pInArgs->hSwapChain, pInArgs->RenderAdapterLuid, pInArgs->hNextSurfaceAvailable);
-	vddlog("d", "Swap chain assigned successfully.");
-	return STATUS_SUCCESS;
+	return pContext->pContext->AssignSwapChain(MonitorObject, pInArgs->hSwapChain, pInArgs->RenderAdapterLuid, pInArgs->hNextSurfaceAvailable);
 }
 
 _Use_decl_annotations_
 NTSTATUS VirtualDisplayDriverMonitorUnassignSwapChain(IDDCX_MONITOR MonitorObject)
 {
-	stringstream logStream;
-	logStream << "Unassigning swap chain for monitor object: " << MonitorObject;
-	vddlog("d", logStream.str().c_str());
 	auto* pContext = WdfObjectGet_IndirectDeviceContextWrapper(MonitorObject);
 	pContext->pContext->UnassignSwapChain(MonitorObject);
-	vddlog("d", "Swap chain unassigned successfully.");
 	return STATUS_SUCCESS;
 }
 
