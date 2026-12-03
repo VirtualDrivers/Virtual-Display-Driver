@@ -106,7 +106,7 @@ bool HDRPlus = false;
 bool SDR10 = false;
 bool customEdid = false;
 bool customDisplayId = false;
-bool d3d12SwapChain = false;
+bool d3d12SwapChain = true;
 bool virtualI2c = false;
 unsigned int initialDesktopReencodeFrameCount = 0;
 bool hardwareCursor = false;
@@ -436,11 +436,11 @@ string WStringToString(const wstring& wstr) { //basically just a function for co
 	return str;
 }
 
-bool EnabledQuery(const std::wstring& settingKey) {
+bool EnabledQuery(const std::wstring& settingKey, bool defaultValue = false) {
 	auto it = SettingsQueryMap.find(settingKey);
 	if (it == SettingsQueryMap.end()) {
 		vddlog("e", "requested data not found in xml, consider updating xml!");
-		return false;
+		return defaultValue;
 	}
 
 	std::wstring regName = it->second.first;
@@ -490,25 +490,25 @@ check_xml:
 	HRESULT hr = SHCreateStreamOnFileEx(settingsname.c_str(), STGM_READ, FILE_ATTRIBUTE_NORMAL, FALSE, nullptr, &pFileStream);
 	if (FAILED(hr)) {
 		LogQueries("d", xmlName + L" - Failed to create file stream for XML settings.");
-		return false;
+		return defaultValue;
 	}
 
 	CComPtr<IXmlReader> pReader;
 	hr = CreateXmlReader(__uuidof(IXmlReader), (void**)&pReader, nullptr);
 	if (FAILED(hr)) {
 		LogQueries("d", xmlName + L" - Failed to create XML reader.");
-		return false;
+		return defaultValue;
 	}
 
 	hr = pReader->SetInput(pFileStream);
 	if (FAILED(hr)) {
 		LogQueries("d", xmlName + L" - Failed to set input for XML reader.");
-		return false;
+		return defaultValue;
 	}
 
 	XmlNodeType nodeType;
 	const wchar_t* pwszLocalName;
-	bool xmlLoggingValue = false;
+	bool xmlLoggingValue = defaultValue;
 
 	while (S_OK == pReader->Read(&nodeType)) {
 		if (nodeType == XmlNodeType_Element) {
@@ -2352,7 +2352,8 @@ void HandleClient(HANDLE hPipe) {
 
 		}
 		else if (bufferwstr == L"GETIDDCXFEATURES") {
-			SendToPipe("IDDCX_FEATURES " + std::to_string(g_IddCx111Features.load()));
+			const bool atomicI2c = IDD_IS_FIELD_AVAILABLE(IDD_CX_CLIENT_CONFIG, EvtIddCxMonitorI2CTransmitAndReceive);
+			SendToPipe("IDDCX_FEATURES " + std::to_string(g_IddCx111Features.load()) + " I2C " + (atomicI2c ? "1" : "0"));
 		}
 		else if (bufferwstr.rfind(L"SETREENCODECOUNT ", 0) == 0) {
 			if (!HasIddCx111Feature(IDDCX_DEVICE_FEATURES_1_11_UPDATE_REENCODE_COUNT) ||
@@ -2541,7 +2542,7 @@ extern "C" NTSTATUS DriverEntry(
 
 	customEdid = EnabledQuery(L"CustomEdidEnabled");
 	customDisplayId = EnabledQuery(L"CustomDisplayIdEnabled");
-	d3d12SwapChain = EnabledQuery(L"D3D12SwapChainEnabled");
+	d3d12SwapChain = EnabledQuery(L"D3D12SwapChainEnabled", true);
 	virtualI2c = EnabledQuery(L"VirtualI2cEnabled");
 	initialDesktopReencodeFrameCount = static_cast<UINT>(max(0, GetIntegerSetting(L"StaticDesktopReencodeFrameCount")));
 	g_DesktopReencodeFrameCount.store(initialDesktopReencodeFrameCount);

@@ -79,7 +79,7 @@
     </edid>
 
     <iddcx>
-        <D3D12SwapChain>false</D3D12SwapChain>
+        <D3D12SwapChain>true</D3D12SwapChain>
         <VirtualI2c>false</VirtualI2c>
         <StaticDesktopReencodeFrameCount>0</StaticDesktopReencodeFrameCount>
     </iddcx>
