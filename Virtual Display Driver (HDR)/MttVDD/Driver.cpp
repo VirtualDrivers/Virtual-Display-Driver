@@ -3476,6 +3476,9 @@ void SwapChainProcessor::RunCore()
 			BufferInArgs.Size = d3d12Queue ? sizeof(BufferInArgs) : offsetof(IDARG_IN_RELEASEANDACQUIREBUFFER2, pD3D12CommandQueue);
 			BufferInArgs.pD3D12CommandQueue = d3d12Queue.Get();
 			IDARG_OUT_RELEASEANDACQUIREBUFFER2 Buffer = {};
+			if (d3d12Queue) {
+				Buffer.MetaData.Size = sizeof(Buffer.MetaData);
+			}
 			hr = IddCxSwapChainReleaseAndAcquireBuffer2(m_hSwapChain, &BufferInArgs, &Buffer);
 			if (Buffer.MetaData.ValidFlags & IDDCX_METADATA2_VALID_FLAGS_D3D12_SURFACE) {
 				d3d12Surface = Buffer.MetaData.pD3D12Surface;
