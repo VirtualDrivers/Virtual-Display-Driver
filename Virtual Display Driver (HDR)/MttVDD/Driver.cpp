@@ -3450,6 +3450,9 @@ void SwapChainProcessor::RunCore(const Direct3DDevice& device)
 	//vddlog("d", logStream.str().c_str());
 
 	UINT lastReencodeRequest = initialDesktopReencodeFrameCount;
+	UINT previousFrameNumber = 0;
+	UINT repeatedPresentation = 0;
+	NTSTATUS lastReportStatus = STATUS_SUCCESS;
 	HANDLE waitHandles[3]{m_hTerminateEvent.Get()};
 	DWORD waitHandleCount = 1;
 	if (m_hAvailableBufferEvent.Get()) {
@@ -3479,6 +3482,7 @@ void SwapChainProcessor::RunCore(const Direct3DDevice& device)
 		}
 		IDXGIResource* dxgiSurface = nullptr;
 		ID3D12Resource* d3d12Surface = nullptr;
+		UINT frameNumber = 0;
 
 		if (IDD_IS_FUNCTION_AVAILABLE(IddCxSwapChainReleaseAndAcquireBuffer2)) {
 			IDARG_IN_RELEASEANDACQUIREBUFFER2 BufferInArgs = {};
@@ -3489,6 +3493,7 @@ void SwapChainProcessor::RunCore(const Direct3DDevice& device)
 				Buffer.MetaData.Size = sizeof(Buffer.MetaData);
 			}
 			hr = IddCxSwapChainReleaseAndAcquireBuffer2(m_hSwapChain, &BufferInArgs, &Buffer);
+			frameNumber = Buffer.MetaData.PresentationFrameNumber;
 			if (Buffer.MetaData.ValidFlags & IDDCX_METADATA2_VALID_FLAGS_D3D12_SURFACE) {
 				d3d12Surface = Buffer.MetaData.pD3D12Surface;
 			}
@@ -3500,6 +3505,7 @@ void SwapChainProcessor::RunCore(const Direct3DDevice& device)
 		{
 			IDARG_OUT_RELEASEANDACQUIREBUFFER Buffer = {};
 			hr = IddCxSwapChainReleaseAndAcquireBuffer(m_hSwapChain, &Buffer);
+			frameNumber = Buffer.MetaData.PresentationFrameNumber;
 			dxgiSurface = Buffer.MetaData.pSurface;
 		}
 		// AcquireBuffer immediately returns STATUS_PENDING if no buffer is yet available
@@ -3529,6 +3535,8 @@ void SwapChainProcessor::RunCore(const Direct3DDevice& device)
 		}
 		else if (SUCCEEDED(hr))
 		{
+			LARGE_INTEGER acquiredAt{};
+			QueryPerformanceCounter(&acquiredAt);
 			// Reset retry delay and count on successful buffer acquisition
 			retryDelay = 1;
 			retryCount = 0;
@@ -3548,12 +3556,27 @@ void SwapChainProcessor::RunCore(const Direct3DDevice& device)
 				break;
 			}
 
-			// ==============================
-			// TODO: Report frame statistics once the asynchronous encode/send work is completed
-			//
-			// Drivers should report information about sub-frame timings, like encode time, send time, etc.
-			// ==============================
-			// IddCxSwapChainReportFrameStatistics(m_hSwapChain, ...);
+			if (frameNumber != 0 && !StopRequested())
+			{
+				repeatedPresentation = frameNumber == previousFrameNumber ? repeatedPresentation + 1 : 0;
+				previousFrameNumber = frameNumber;
+
+				IDARG_IN_REPORTFRAMESTATISTICS report{};
+				auto& frame = report.FrameStatistics;
+				frame.Size = sizeof(frame);
+				frame.PresentationFrameNumber = frameNumber;
+				// VDD consumes the surface without sending it to a device.
+				frame.FrameStatus = IDDCX_FRAME_STATUS_DROPPED;
+				frame.ReEncodeNumber = repeatedPresentation;
+				frame.FrameSliceTotal = 1;
+				frame.FrameAcquireQpcTime = static_cast<UINT64>(acquiredAt.QuadPart);
+				const NTSTATUS status = IddCxSwapChainReportFrameStatistics(m_hSwapChain, &report);
+				if (!NT_SUCCESS(status) && status != lastReportStatus)
+				{
+					vddlog("w", ("Could not report IddCx frame statistics. Status: " + std::to_string(status)).c_str());
+				}
+				lastReportStatus = status;
+			}
 		}
 		else
 		{
