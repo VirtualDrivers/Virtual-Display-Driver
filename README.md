@@ -68,15 +68,15 @@ The chart compares Windows indirect display drivers using project documentation 
 | Project | Iddcx version | Signed | SDR | HDR | H-Cursor | Tweakable | ARM64 Support | Custom EDID | Floating Point Refresh Rates |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | [Virtual-Display-Driver (HDR)](https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/tag/26.12.2) | 1.10 | ✅ | ✅ (8/10-bit) | ✅ (10/12-bit) | ✅ | ✅ | ✅¹ | ✅ | ✅ |
-| [usbmmidd_v2](https://www.amyuni.com/downloads/usbmmidd_v2.zip) | 1.2 INF | ✅ | ✅ (8-bit) | — | — | ✅ | — |  |  |
-| [virtual-display-rs](https://github.com/MolotovCherry/virtual-display-rs) | 1.5 | Project cert. | ✅ (8-bit) | — | ✅ | ✅ | — |  |  |
-| [parsec-vdd](https://github.com/nomi-san/parsec-vdd) | 1.5 | ✅ | ✅ (8-bit) | — | ✅ | ✅ | — | — |  |
-| [IddSampleDriver](https://github.com/ge9/IddSampleDriver) | 1.2 | Test cert. | ✅ (8-bit) | — | — | ✅ | — |  |  |
-| [RustDeskIddDriver](https://github.com/rustdesk-org/RustDeskIddDriver) | 1.2 INF | Test cert. | ✅ (8-bit) | — | — |  | — |  |  |
 | [Apollo / SudoVDA](https://github.com/ClassicOldSong/Apollo) | 1.10 | Project cert. | ✅ (8/10-bit) | ✅² (10/12-bit) |  | ✅ | — |  |  |
 | [Foundation Sunshine / ZakoDisplay](https://github.com/AlkaidLab/foundation-sunshine) | 1.10 | Test cert.³ | ✅ (10-bit) | ✅ (12-bit) | ✅ | ✅ | — | ✅ |  |
+| [virtual-display-rs](https://github.com/MolotovCherry/virtual-display-rs) | 1.5 | Project cert. | ✅ (8-bit) | — | ✅ | ✅ | — |  |  |
+| [parsec-vdd](https://github.com/nomi-san/parsec-vdd) | 1.5 | ✅ | ✅ (8-bit) | — | ✅ | ✅ | — | — |  |
 | [Easy Virtual Display⁴](https://github.com/KtzeAbyss/Easy-Virtual-Display/releases/tag/v0.2.0) | 1.5 | ✅ | ✅ (8-bit) | — | ✅ | ✅ | — | — |  |
 | [Parsec Virtual Displays⁴](https://support.parsec.app/hc/en-us/articles/32381733729044-Multiple-Monitors-and-Virtual-Displays) | 1.5 | ✅ | ✅ (8-bit) | — | ✅ | Limited | — | — |  |
+| [usbmmidd_v2](https://www.amyuni.com/downloads/usbmmidd_v2.zip) | 1.2 INF | ✅ | ✅ (8-bit) | — | — | ✅ | — |  |  |
+| [IddSampleDriver](https://github.com/ge9/IddSampleDriver) | 1.2 | Test cert. | ✅ (8-bit) | — | — | ✅ | — |  |  |
+| [RustDeskIddDriver](https://github.com/rustdesk-org/RustDeskIddDriver) | 1.2 INF | Test cert. | ✅ (8-bit) | — | — |  | — |  |  |
 
 </details>
 
