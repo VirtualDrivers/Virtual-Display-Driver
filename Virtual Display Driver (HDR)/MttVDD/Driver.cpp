@@ -3267,6 +3267,12 @@ void SwapChainProcessor::RunCore()
 	const DWORD maxRetryDelay = 100;
 	int retryCount = 0;
 	const int maxRetries = 5;
+	const HANDLE terminateEvent = m_hTerminateEvent.Get();
+	if (!terminateEvent || !m_Device || !m_Device->Device)
+	{
+		vddlog("e", "Swap-chain processing requires a valid render device and termination event.");
+		return;
+	}
 
 	// Get the DXGI device interface
 	ComPtr<IDXGIDevice> DxgiDevice;
@@ -3280,12 +3286,6 @@ void SwapChainProcessor::RunCore()
 	logStream << "DXGI device interface obtained successfully.";
 	//vddlog("d", logStream.str().c_str());
 
-
-	// Validate that our device is still valid before setting it
-	if (!m_Device || !m_Device->Device) {
-		vddlog("e", "Direct3DDevice became invalid during SwapChain processing");
-		return;
-	}
 
 	IDARG_IN_SWAPCHAINSETDEVICE SetDevice = {};
 	SetDevice.pDevice = DxgiDevice.Get();
@@ -3305,8 +3305,8 @@ void SwapChainProcessor::RunCore()
 	logStream << "Starting buffer acquisition and release loop.";
 	//vddlog("d", logStream.str().c_str());
 
-	// Acquire and release buffers in a loop
-	for (;;)
+	// Check for termination even while frames are continuously available.
+	while (WaitForSingleObject(terminateEvent, 0) == WAIT_TIMEOUT)
 	{
 		ComPtr<IDXGIResource> AcquiredBuffer;
 
@@ -3330,50 +3330,30 @@ void SwapChainProcessor::RunCore()
 		logStream.str("");
 		if (hr == E_PENDING)
 		{
-			HANDLE waitHandles[2] = {};
-			DWORD waitHandleCount = 0;
-
-			if (m_hAvailableBufferEvent != nullptr && m_hAvailableBufferEvent != INVALID_HANDLE_VALUE)
+			HANDLE waitHandles[] = { terminateEvent, m_hAvailableBufferEvent };
+			const DWORD waitHandleCount = m_hAvailableBufferEvent && m_hAvailableBufferEvent != INVALID_HANDLE_VALUE ? 2 : 1;
+			const DWORD waitResult = WaitForMultipleObjects(waitHandleCount, waitHandles, FALSE, 1000);
+			if (waitResult == WAIT_OBJECT_0)
 			{
-				waitHandles[waitHandleCount++] = m_hAvailableBufferEvent;
-			}
-
-			if (m_hTerminateEvent.Get())
-			{
-				waitHandles[waitHandleCount++] = m_hTerminateEvent.Get();
-			}
-
-			if (waitHandleCount == 0)
-			{
-				vddlog("e", "No valid wait handles available while waiting for the next frame.");
 				break;
 			}
-
-			DWORD WaitResult = WaitForMultipleObjects(waitHandleCount, waitHandles, FALSE, INFINITE);
-
-			logStream << "Buffer acquisition pending. WaitResult: " << WaitResult;
-
-			if (WaitResult == WAIT_OBJECT_0)
+			if (waitResult == WAIT_OBJECT_0 + 1)
 			{
 				continue;
 			}
-			else if (waitHandleCount > 1 && WaitResult == WAIT_OBJECT_0 + 1)
+			if (waitResult == WAIT_TIMEOUT)
 			{
-				logStream << "Terminate event signaled. Exiting loop.";
+				if (SUCCEEDED(m_Device->Device->GetDeviceRemovedReason()))
+				{
+					continue;
+				}
+				vddlog("w", "Render device was removed while waiting for a frame.");
 				break;
 			}
-			else if (waitHandleCount == 1 && waitHandles[0] == m_hTerminateEvent.Get() && WaitResult == WAIT_OBJECT_0)
-			{
-				logStream << "Terminate event signaled. Exiting loop.";
-				break;
-			}
-			else
-			{
-				hr = HRESULT_FROM_WIN32(WaitResult == WAIT_FAILED ? GetLastError() : WaitResult);
-				logStream << "Unexpected wait result. HRESULT: " << hr;
-				vddlog("e", logStream.str().c_str());
-				break;
-			}
+			hr = HRESULT_FROM_WIN32(waitResult == WAIT_FAILED ? GetLastError() : waitResult);
+			logStream << "Unexpected wait result. HRESULT: " << hr;
+			vddlog("e", logStream.str().c_str());
+			break;
 		}
 		else if (SUCCEEDED(hr))
 		{
@@ -3414,9 +3394,17 @@ void SwapChainProcessor::RunCore()
 			logStream.str(""); // Clear the stream
 			if (hr == DXGI_ERROR_ACCESS_LOST && retryCount < maxRetries)
 			{
+				if (FAILED(m_Device->Device->GetDeviceRemovedReason()))
+				{
+					vddlog("w", "Render device was removed while acquiring a frame.");
+					break;
+				}
 				logStream << "DXGI_ERROR_ACCESS_LOST detected. Retry " << (retryCount + 1) << "/" << maxRetries << " after " << retryDelay << "ms delay.";
 				vddlog("w", logStream.str().c_str());
-				Sleep(retryDelay);
+				if (WaitForSingleObject(terminateEvent, retryDelay) != WAIT_TIMEOUT)
+				{
+					break;
+				}
 				retryDelay = min(retryDelay * 2, maxRetryDelay);
 				retryCount++;
 				continue;
@@ -3575,11 +3563,23 @@ int maincalc() {
 
 std::shared_ptr<Direct3DDevice> IndirectDeviceContext::GetOrCreateDevice(LUID RenderAdapter)
 {
+	std::shared_ptr<Direct3DDevice> cachedDevice;
 	{
 		std::lock_guard<std::mutex> lock(m_DeviceCacheMutex);
 		auto it = m_DeviceCache.find(RenderAdapter);
 		if (it != m_DeviceCache.end()) {
-			return it->second;
+			cachedDevice = it->second;
+		}
+	}
+	if (cachedDevice) {
+		if (SUCCEEDED(cachedDevice->Device->GetDeviceRemovedReason())) {
+			return cachedDevice;
+		}
+		vddlog("w", "Replacing a removed Direct3D render device.");
+		std::lock_guard<std::mutex> lock(m_DeviceCacheMutex);
+		auto it = m_DeviceCache.find(RenderAdapter);
+		if (it != m_DeviceCache.end() && it->second == cachedDevice) {
+			m_DeviceCache.erase(it);
 		}
 	}
 
