@@ -115,6 +115,10 @@ namespace Microsoft
 
             void CreateMonitor(unsigned int index);
 
+            // Plug/unplug the virtual monitors at runtime (pipe commands ATTACH / DETACH).
+            bool AttachMonitors();
+            bool DetachMonitors();
+
             void AssignSwapChain(IDDCX_MONITOR Monitor, IDDCX_SWAPCHAIN SwapChain, LUID RenderAdapter, HANDLE NewFrameEvent);
             void UnassignSwapChain(IDDCX_MONITOR Monitor);
 
@@ -130,6 +134,7 @@ namespace Microsoft
             IDDCX_ADAPTER m_Adapter;
             IDDCX_MONITOR m_Monitor;
             IDDCX_MONITOR m_Monitor2;
+            std::vector<IDDCX_MONITOR> m_Monitors; // Monitors that have arrived and not departed yet
 
             std::map<IDDCX_MONITOR, std::unique_ptr<SwapChainProcessor>> m_ProcessingThreads;
             std::mutex m_ProcessingThreadsMutex;

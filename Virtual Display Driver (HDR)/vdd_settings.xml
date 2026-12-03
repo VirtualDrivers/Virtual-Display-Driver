@@ -10,6 +10,7 @@
 
     <!-- === BASIC DRIVER CONFIGURATION === -->
     <monitors>
+        <!-- 0 = start without a monitor; plug one in later with the ATTACH pipe command -->
         <count>1</count>
     </monitors>
 
