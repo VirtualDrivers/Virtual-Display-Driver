@@ -13,6 +13,7 @@ Environment:
 --*/
 
 #include "Driver.h"
+#include "VirtualMonitorI2c.h"
 //#include "Driver.tmh"
 #include<fstream>
 #include<sstream>
@@ -39,6 +40,9 @@ Environment:
 #include <cwchar>
 #include <map>
 #include <set>
+#include <atomic>
+#include <filesystem>
+#include <cstddef>
 
 
 
@@ -48,6 +52,7 @@ Environment:
 
 #pragma comment(lib, "xmllite.lib")
 #pragma comment(lib, "shlwapi.lib")
+#pragma comment(lib, "d3d12.lib")
 
 HANDLE hPipeThread = NULL;
 bool g_Running = true;
@@ -82,6 +87,9 @@ EVT_IDD_CX_MONITOR_QUERY_TARGET_MODES2 VirtualDisplayDriverEvtIddCxMonitorQueryT
 EVT_IDD_CX_ADAPTER_COMMIT_MODES2 VirtualDisplayDriverEvtIddCxAdapterCommitModes2;
 
 EVT_IDD_CX_MONITOR_SET_GAMMA_RAMP VirtualDisplayDriverEvtIddCxMonitorSetGammaRamp;
+EVT_IDD_CX_MONITOR_I2C_TRANSMIT VirtualDisplayDriverI2cTransmit;
+EVT_IDD_CX_MONITOR_I2C_RECEIVE VirtualDisplayDriverI2cReceive;
+EVT_IDD_CX_MONITOR_I2C_TRANSMIT_AND_RECEIVE VirtualDisplayDriverI2cTransmitAndReceive;
 
 struct
 {
@@ -97,6 +105,10 @@ bool debugLogs = false;
 bool HDRPlus = false;
 bool SDR10 = false;
 bool customEdid = false;
+bool customDisplayId = false;
+bool d3d12SwapChain = true;
+bool virtualI2c = false;
+unsigned int initialDesktopReencodeFrameCount = 0;
 bool hardwareCursor = false;
 bool preventManufacturerSpoof = false;
 bool edidCeaOverride = false;
@@ -106,6 +118,65 @@ constexpr DISPLAYCONFIG_VIDEO_SIGNAL_INFO dispinfo(UINT32 h, UINT32 v, UINT32 rn
 
 namespace
 {
+	std::atomic<UINT> g_IddCx111Features{0};
+	std::atomic<UINT> g_DesktopReencodeFrameCount{0};
+	std::mutex g_ReencodeEventsMutex;
+	std::set<HANDLE> g_ReencodeEvents;
+
+	void DetectIddCx111Features()
+	{
+		static const auto features = [] {
+			IDARG_OUT_FEATURES_SUPPORTED supported{};
+			supported.Size = sizeof(supported);
+			if (IDD_IS_FUNCTION_AVAILABLE(IddCxCheckOsFeatureSupport) &&
+				NT_SUCCESS(IddCxCheckOsFeatureSupport(&supported))) {
+				return static_cast<UINT>(supported.Features_1_11);
+			}
+			return 0u;
+		}();
+		g_IddCx111Features.store(features);
+	}
+
+	bool HasIddCx111Feature(IDDCX_DEVICE_FEATURES_1_11 feature)
+	{
+		return (g_IddCx111Features.load() & static_cast<UINT>(feature)) != 0;
+	}
+
+	bool IsPipeClientAdministrator(HANDLE pipe)
+	{
+		if (!ImpersonateNamedPipeClient(pipe)) {
+			return false;
+		}
+
+		alignas(DWORD) BYTE administrators[SECURITY_MAX_SID_SIZE];
+		DWORD sidSize = sizeof(administrators);
+		BOOL isMember = FALSE;
+		const bool checked = CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, administrators, &sidSize) &&
+			CheckTokenMembership(nullptr, administrators, &isMember);
+		if (!RevertToSelf()) {
+			RaiseFailFastException(nullptr, nullptr, 0);
+		}
+		return checked && isMember;
+	}
+
+	bool SetDesktopReencodeFrameCount(const std::wstring& value)
+	{
+		if (value.empty() || value.find_first_not_of(L"0123456789") != std::wstring::npos) {
+			return false;
+		}
+		errno = 0;
+		const auto count = std::wcstoul(value.c_str(), nullptr, 10);
+		if (errno == ERANGE || count > UINT_MAX) {
+			return false;
+		}
+		std::lock_guard<std::mutex> lock(g_ReencodeEventsMutex);
+		g_DesktopReencodeFrameCount.store(static_cast<UINT>(count));
+		for (const auto event : g_ReencodeEvents) {
+			SetEvent(event);
+		}
+		return true;
+	}
+
 	void RebuildKnownMonitorModesCache()
 	{
 		s_KnownMonitorModes2.clear();
@@ -198,6 +269,10 @@ std::map<std::wstring, std::pair<std::wstring, std::wstring>> SettingsQueryMap =
 	{L"LoggingEnabled", {L"LOGS", L"logging"}},
 	{L"DebugLoggingEnabled", {L"DEBUGLOGS", L"debuglogging"}},
 	{L"CustomEdidEnabled", {L"CUSTOMEDID", L"CustomEdid"}},
+	{L"CustomDisplayIdEnabled", {L"CUSTOMDISPLAYID", L"CustomDisplayId"}},
+	{L"D3D12SwapChainEnabled", {L"D3D12SWAPCHAIN", L"D3D12SwapChain"}},
+	{L"VirtualI2cEnabled", {L"VIRTUALI2C", L"VirtualI2c"}},
+	{L"StaticDesktopReencodeFrameCount", {L"STATICDESKTOPREENCODEFRAMECOUNT", L"StaticDesktopReencodeFrameCount"}},
 
 	{L"PreventMonitorSpoof", {L"PREVENTMONITORSPOOF", L"PreventSpoof"}},
 	{L"EdidCeaOverride", {L"EDIDCEAOVERRIDE", L"EdidCeaOverride"}},
@@ -305,6 +380,7 @@ vector<unsigned char> Microsoft::IndirectDisp::IndirectDeviceContext::s_KnownMon
 struct IndirectDeviceContextWrapper
 {
 	IndirectDeviceContext* pContext;
+	VirtualMonitorI2c* i2c;
 
 	void Cleanup()
 	{
@@ -312,6 +388,34 @@ struct IndirectDeviceContextWrapper
 		pContext = nullptr;
 	}
 };
+
+WDF_DECLARE_CONTEXT_TYPE(IndirectDeviceContextWrapper);
+
+_Use_decl_annotations_
+NTSTATUS VirtualDisplayDriverI2cTransmit(IDDCX_MONITOR monitor, const IDARG_IN_I2C_TRANSMIT* args)
+{
+	auto* i2c = WdfObjectGet_IndirectDeviceContextWrapper(monitor)->i2c;
+	return i2c && i2c->Transmit(args->SevenBitI2CAddress, args->pData, args->DataSizeInBytes)
+		? STATUS_SUCCESS : STATUS_NOT_SUPPORTED;
+}
+
+_Use_decl_annotations_
+NTSTATUS VirtualDisplayDriverI2cReceive(IDDCX_MONITOR monitor, const IDARG_IN_I2C_RECEIVE* args)
+{
+	auto* i2c = WdfObjectGet_IndirectDeviceContextWrapper(monitor)->i2c;
+	return i2c && !args->Flags && i2c->Receive(args->SevenBitI2CAddress, args->pData, args->DataSizeInBytes)
+		? STATUS_SUCCESS : STATUS_NOT_SUPPORTED;
+}
+
+_Use_decl_annotations_
+NTSTATUS VirtualDisplayDriverI2cTransmitAndReceive(IDDCX_MONITOR monitor, const IDARG_IN_I2C_TRANSMIT_AND_RECEIVE* args)
+{
+	auto* i2c = WdfObjectGet_IndirectDeviceContextWrapper(monitor)->i2c;
+	return i2c && !args->ReceiveFlags &&
+		i2c->TransmitAndReceive(args->TransmitSevenBitI2CAddress, args->pTransmitData, args->TransmitDataSizeInBytes,
+			args->ReceiveSevenBitI2CAddress, args->pReceiveData, args->ReceiveDataSizeInBytes)
+		? STATUS_SUCCESS : STATUS_NOT_SUPPORTED;
+}
 void LogQueries(const char* severity, const std::wstring& xmlName) {
 	if (xmlName.find(L"logging") == std::wstring::npos) { 
 		int size_needed = WideCharToMultiByte(CP_UTF8, 0, xmlName.c_str(), (int)xmlName.size(), NULL, 0, NULL, NULL);
@@ -332,11 +436,11 @@ string WStringToString(const wstring& wstr) { //basically just a function for co
 	return str;
 }
 
-bool EnabledQuery(const std::wstring& settingKey) {
+bool EnabledQuery(const std::wstring& settingKey, bool defaultValue = false) {
 	auto it = SettingsQueryMap.find(settingKey);
 	if (it == SettingsQueryMap.end()) {
 		vddlog("e", "requested data not found in xml, consider updating xml!");
-		return false;
+		return defaultValue;
 	}
 
 	std::wstring regName = it->second.first;
@@ -386,25 +490,25 @@ check_xml:
 	HRESULT hr = SHCreateStreamOnFileEx(settingsname.c_str(), STGM_READ, FILE_ATTRIBUTE_NORMAL, FALSE, nullptr, &pFileStream);
 	if (FAILED(hr)) {
 		LogQueries("d", xmlName + L" - Failed to create file stream for XML settings.");
-		return false;
+		return defaultValue;
 	}
 
 	CComPtr<IXmlReader> pReader;
 	hr = CreateXmlReader(__uuidof(IXmlReader), (void**)&pReader, nullptr);
 	if (FAILED(hr)) {
 		LogQueries("d", xmlName + L" - Failed to create XML reader.");
-		return false;
+		return defaultValue;
 	}
 
 	hr = pReader->SetInput(pFileStream);
 	if (FAILED(hr)) {
 		LogQueries("d", xmlName + L" - Failed to set input for XML reader.");
-		return false;
+		return defaultValue;
 	}
 
 	XmlNodeType nodeType;
 	const wchar_t* pwszLocalName;
-	bool xmlLoggingValue = false;
+	bool xmlLoggingValue = defaultValue;
 
 	while (S_OK == pReader->Read(&nodeType)) {
 		if (nodeType == XmlNodeType_Element) {
@@ -1630,7 +1734,6 @@ void InitializeD3DDeviceAndLogGPU() {
 
 
 // This macro creates the methods for accessing an IndirectDeviceContextWrapper as a context for a WDF object
-WDF_DECLARE_CONTEXT_TYPE(IndirectDeviceContextWrapper);
 
 extern "C" BOOL WINAPI DllMain(
 	_In_ HINSTANCE hInstance,
@@ -2248,6 +2351,25 @@ void HandleClient(HANDLE hPipe) {
 			WriteFile(hPipe, settingsResponse.c_str(), bytesToWrite, &bytesWritten, NULL);
 
 		}
+		else if (bufferwstr == L"GETIDDCXFEATURES") {
+			const bool atomicI2c = IDD_IS_FIELD_AVAILABLE(IDD_CX_CLIENT_CONFIG, EvtIddCxMonitorI2CTransmitAndReceive);
+			SendToPipe("IDDCX_FEATURES " + std::to_string(g_IddCx111Features.load()) + " I2C " + (atomicI2c ? "1" : "0"));
+		}
+		else if (bufferwstr.rfind(L"SETREENCODECOUNT ", 0) == 0) {
+			if (!HasIddCx111Feature(IDDCX_DEVICE_FEATURES_1_11_UPDATE_REENCODE_COUNT) ||
+				!IDD_IS_FUNCTION_AVAILABLE(IddCxSwapChainUpdateStaticDesktopReencodeFrameCount)) {
+				SendToPipe("ERROR IDDCX_REENCODE_UNAVAILABLE");
+			}
+			else if (!IsPipeClientAdministrator(hPipe)) {
+				SendToPipe("ERROR REENCODECOUNT_ACCESS_DENIED");
+			}
+			else if (SetDesktopReencodeFrameCount(bufferwstr.substr(17))) {
+				SendToPipe("QUEUED REENCODECOUNT");
+			}
+			else {
+				SendToPipe("ERROR INVALID_REENCODECOUNT");
+			}
+		}
 		else if (wcsncmp(buffer, L"PING", 4) == 0) {
 			SendToPipe("PONG");
 			vddlog("p", "Heartbeat Ping");
@@ -2419,6 +2541,11 @@ extern "C" NTSTATUS DriverEntry(
 	debugLogs = EnabledQuery(L"DebugLoggingEnabled");
 
 	customEdid = EnabledQuery(L"CustomEdidEnabled");
+	customDisplayId = EnabledQuery(L"CustomDisplayIdEnabled");
+	d3d12SwapChain = EnabledQuery(L"D3D12SwapChainEnabled", true);
+	virtualI2c = EnabledQuery(L"VirtualI2cEnabled");
+	initialDesktopReencodeFrameCount = static_cast<UINT>(max(0, GetIntegerSetting(L"StaticDesktopReencodeFrameCount")));
+	g_DesktopReencodeFrameCount.store(initialDesktopReencodeFrameCount);
 	preventManufacturerSpoof = EnabledQuery(L"PreventMonitorSpoof");
 	edidCeaOverride = EnabledQuery(L"EdidCeaOverride");
 	sendLogsThroughPipe = EnabledQuery(L"SendLogsThroughPipe");
@@ -2860,6 +2987,11 @@ NTSTATUS VirtualDisplayDriverDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT pDevice
 	IddConfig.EvtIddCxMonitorGetDefaultDescriptionModes = VirtualDisplayDriverMonitorGetDefaultModes;
 	IddConfig.EvtIddCxMonitorAssignSwapChain = VirtualDisplayDriverMonitorAssignSwapChain;
 	IddConfig.EvtIddCxMonitorUnassignSwapChain = VirtualDisplayDriverMonitorUnassignSwapChain;
+	if (virtualI2c && IDD_IS_FIELD_AVAILABLE(IDD_CX_CLIENT_CONFIG, EvtIddCxMonitorI2CTransmitAndReceive)) {
+		IddConfig.EvtIddCxMonitorI2CTransmit = VirtualDisplayDriverI2cTransmit;
+		IddConfig.EvtIddCxMonitorI2CReceive = VirtualDisplayDriverI2cReceive;
+		IddConfig.EvtIddCxMonitorI2CTransmitAndReceive = VirtualDisplayDriverI2cTransmitAndReceive;
+	}
 
 	if (IDD_IS_FIELD_AVAILABLE(IDD_CX_CLIENT_CONFIG, EvtIddCxAdapterQueryTargetInfo))
 	{
@@ -3098,12 +3230,22 @@ SwapChainProcessor::SwapChainProcessor(IDDCX_SWAPCHAIN hSwapChain, shared_ptr<Di
 		logStream.str("");
 		logStream << "Failed to create terminate event. GetLastError: " << GetLastError();
 		vddlog("e", logStream.str().c_str());
+		return;
 	}
 	else
 	{
 		logStream.str("");
 		logStream << "Terminate event created successfully.";
 		vddlog("d", logStream.str().c_str());
+	}
+
+	if (HasIddCx111Feature(IDDCX_DEVICE_FEATURES_1_11_UPDATE_REENCODE_COUNT) &&
+		IDD_IS_FUNCTION_AVAILABLE(IddCxSwapChainUpdateStaticDesktopReencodeFrameCount)) {
+		m_hReencodeChangeEvent.Attach(CreateEvent(nullptr, FALSE, FALSE, nullptr));
+		if (m_hReencodeChangeEvent.Get()) {
+			std::lock_guard<std::mutex> lock(g_ReencodeEventsMutex);
+			g_ReencodeEvents.insert(m_hReencodeChangeEvent.Get());
+		}
 	}
 
 	// Immediately create and run the swap-chain processing thread, passing 'this' as the thread parameter
@@ -3124,6 +3266,11 @@ SwapChainProcessor::SwapChainProcessor(IDDCX_SWAPCHAIN hSwapChain, shared_ptr<Di
 
 SwapChainProcessor::~SwapChainProcessor()
 {
+	if (m_hReencodeChangeEvent.Get()) {
+		std::lock_guard<std::mutex> lock(g_ReencodeEventsMutex);
+		g_ReencodeEvents.erase(m_hReencodeChangeEvent.Get());
+	}
+
 	stringstream logStream;
 
 	logStream << "Destructing SwapChainProcessor:";
@@ -3268,29 +3415,41 @@ void SwapChainProcessor::RunCore()
 	int retryCount = 0;
 	const int maxRetries = 5;
 
-	// Get the DXGI device interface
-	ComPtr<IDXGIDevice> DxgiDevice;
-	HRESULT hr = m_Device->Device.As(&DxgiDevice);
-	if (FAILED(hr))
-	{
-		logStream << "Failed to get DXGI device interface. HRESULT: " << hr;
-		vddlog("e", logStream.str().c_str());
-		return;
+	ComPtr<ID3D12Device> d3d12Device;
+	ComPtr<ID3D12CommandQueue> d3d12Queue;
+	HRESULT hr = E_NOINTERFACE;
+	if (d3d12SwapChain && HasIddCx111Feature(IDDCX_DEVICE_FEATURES_1_11_D3D12) &&
+		IDD_IS_FUNCTION_AVAILABLE(IddCxSwapChainSetDevice2) &&
+		IDD_IS_FUNCTION_AVAILABLE(IddCxSwapChainReleaseAndAcquireBuffer2)) {
+		hr = D3D12CreateDevice(m_Device->Adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&d3d12Device));
+		if (SUCCEEDED(hr)) {
+			D3D12_COMMAND_QUEUE_DESC desc{};
+			desc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+			hr = d3d12Device->CreateCommandQueue(&desc, IID_PPV_ARGS(&d3d12Queue));
+		}
+		if (SUCCEEDED(hr)) {
+			IDARG_IN_SWAPCHAINSETDEVICE2 setDevice{};
+			setDevice.Type = IDDCX_SWAPCHAIN_DEVICE_TYPE_D3D12;
+			setDevice.Device.pD3d12Device = d3d12Device.Get();
+			hr = IddCxSwapChainSetDevice2(m_hSwapChain, &setDevice);
+		}
+		if (SUCCEEDED(hr)) {
+			vddlog("i", "IddCx swap chain is using Direct3D 12.");
+		}
+		else {
+			d3d12Queue.Reset();
+			d3d12Device.Reset();
+			vddlog("w", "Direct3D 12 swap chain setup failed. Trying Direct3D 11.");
+		}
 	}
-	logStream << "DXGI device interface obtained successfully.";
-	//vddlog("d", logStream.str().c_str());
-
-
-	// Validate that our device is still valid before setting it
-	if (!m_Device || !m_Device->Device) {
-		vddlog("e", "Direct3DDevice became invalid during SwapChain processing");
-		return;
+	if (!d3d12Queue) {
+		ComPtr<IDXGIDevice> dxgiDevice;
+		hr = m_Device->Device.As(&dxgiDevice);
+		if (SUCCEEDED(hr)) {
+			IDARG_IN_SWAPCHAINSETDEVICE setDevice{dxgiDevice.Get()};
+			hr = IddCxSwapChainSetDevice(m_hSwapChain, &setDevice);
+		}
 	}
-
-	IDARG_IN_SWAPCHAINSETDEVICE SetDevice = {};
-	SetDevice.pDevice = DxgiDevice.Get();
-
-	hr = IddCxSwapChainSetDevice(m_hSwapChain, &SetDevice);
 	logStream.str("");
 	if (FAILED(hr))
 	{
@@ -3305,67 +3464,72 @@ void SwapChainProcessor::RunCore()
 	logStream << "Starting buffer acquisition and release loop.";
 	//vddlog("d", logStream.str().c_str());
 
-	// Acquire and release buffers in a loop
+	UINT lastReencodeRequest = initialDesktopReencodeFrameCount;
+	HANDLE waitHandles[3]{m_hTerminateEvent.Get()};
+	DWORD waitHandleCount = 1;
+	if (m_hAvailableBufferEvent && m_hAvailableBufferEvent != INVALID_HANDLE_VALUE) {
+		waitHandles[waitHandleCount++] = m_hAvailableBufferEvent;
+	}
+	if (m_hReencodeChangeEvent.Get()) {
+		waitHandles[waitHandleCount++] = m_hReencodeChangeEvent.Get();
+	}
+
 	for (;;)
 	{
-		ComPtr<IDXGIResource> AcquiredBuffer;
+		if (WaitForSingleObject(m_hTerminateEvent.Get(), 0) == WAIT_OBJECT_0) {
+			break;
+		}
+		if (m_hReencodeChangeEvent.Get()) {
+			const UINT count = g_DesktopReencodeFrameCount.load();
+			if (count != lastReencodeRequest) {
+				const auto result = IddCxSwapChainUpdateStaticDesktopReencodeFrameCount(m_hSwapChain, count);
+				lastReencodeRequest = count;
+				vddlog(SUCCEEDED(result) ? "i" : "w",
+					("IddCx swap chain reencode count " + std::to_string(count) + ", HRESULT " + std::to_string(result)).c_str());
+			}
+		}
 
-		// Ask for the next buffer from the producer
-		IDARG_IN_RELEASEANDACQUIREBUFFER2 BufferInArgs = {};
-		BufferInArgs.Size = sizeof(BufferInArgs);
-		IDXGIResource* pSurface;
+		IDXGIResource* dxgiSurface = nullptr;
+		ID3D12Resource* d3d12Surface = nullptr;
 
 		if (IDD_IS_FUNCTION_AVAILABLE(IddCxSwapChainReleaseAndAcquireBuffer2)) {
+			IDARG_IN_RELEASEANDACQUIREBUFFER2 BufferInArgs = {};
+			BufferInArgs.Size = d3d12Queue ? sizeof(BufferInArgs) : offsetof(IDARG_IN_RELEASEANDACQUIREBUFFER2, pD3D12CommandQueue);
+			BufferInArgs.pD3D12CommandQueue = d3d12Queue.Get();
 			IDARG_OUT_RELEASEANDACQUIREBUFFER2 Buffer = {};
+			if (d3d12Queue) {
+				Buffer.MetaData.Size = sizeof(Buffer.MetaData);
+			}
 			hr = IddCxSwapChainReleaseAndAcquireBuffer2(m_hSwapChain, &BufferInArgs, &Buffer);
-			pSurface = Buffer.MetaData.pSurface;
+			if (Buffer.MetaData.ValidFlags & IDDCX_METADATA2_VALID_FLAGS_D3D12_SURFACE) {
+				d3d12Surface = Buffer.MetaData.pD3D12Surface;
+			}
+			else {
+				dxgiSurface = Buffer.MetaData.pSurface;
+			}
 		}
 		else
 		{
 			IDARG_OUT_RELEASEANDACQUIREBUFFER Buffer = {};
 			hr = IddCxSwapChainReleaseAndAcquireBuffer(m_hSwapChain, &Buffer);
-			pSurface = Buffer.MetaData.pSurface;
+			dxgiSurface = Buffer.MetaData.pSurface;
 		}
 		// AcquireBuffer immediately returns STATUS_PENDING if no buffer is yet available
 		logStream.str("");
 		if (hr == E_PENDING)
 		{
-			HANDLE waitHandles[2] = {};
-			DWORD waitHandleCount = 0;
-
-			if (m_hAvailableBufferEvent != nullptr && m_hAvailableBufferEvent != INVALID_HANDLE_VALUE)
-			{
-				waitHandles[waitHandleCount++] = m_hAvailableBufferEvent;
-			}
-
-			if (m_hTerminateEvent.Get())
-			{
-				waitHandles[waitHandleCount++] = m_hTerminateEvent.Get();
-			}
-
-			if (waitHandleCount == 0)
-			{
-				vddlog("e", "No valid wait handles available while waiting for the next frame.");
-				break;
-			}
-
 			DWORD WaitResult = WaitForMultipleObjects(waitHandleCount, waitHandles, FALSE, INFINITE);
 
 			logStream << "Buffer acquisition pending. WaitResult: " << WaitResult;
 
 			if (WaitResult == WAIT_OBJECT_0)
 			{
+				logStream << "Terminate event signaled. Exiting loop.";
+				break;
+			}
+			else if (WaitResult < WAIT_OBJECT_0 + waitHandleCount)
+			{
 				continue;
-			}
-			else if (waitHandleCount > 1 && WaitResult == WAIT_OBJECT_0 + 1)
-			{
-				logStream << "Terminate event signaled. Exiting loop.";
-				break;
-			}
-			else if (waitHandleCount == 1 && waitHandles[0] == m_hTerminateEvent.Get() && WaitResult == WAIT_OBJECT_0)
-			{
-				logStream << "Terminate event signaled. Exiting loop.";
-				break;
 			}
 			else
 			{
@@ -3381,21 +3545,12 @@ void SwapChainProcessor::RunCore()
 			retryDelay = 1;
 			retryCount = 0;
 			
-			AcquiredBuffer.Attach(pSurface);
-
-			// ==============================
-			// TODO: Process the frame here
-			//
-			// This is the most performance-critical section of code in an IddCx driver. It's important that whatever
-			// is done with the acquired surface be finished as quickly as possible. This operation could be:
-			//  * a GPU copy to another buffer surface for later processing (such as a staging surface for mapping to CPU memory)
-			//  * a GPU encode operation
-			//  * a GPU VPBlt to another surface
-			//  * a GPU custom compute shader encode operation
-			// ==============================
-
-			AcquiredBuffer.Reset();
-			//vddlog("d", "Reset buffer");
+			if (d3d12Surface) {
+				d3d12Surface->Release();
+			}
+			if (dxgiSurface) {
+				dxgiSurface->Release();
+			}
 			hr = IddCxSwapChainFinishedProcessingFrame(m_hSwapChain);
 			if (FAILED(hr))
 			{
@@ -3527,7 +3682,11 @@ vector<BYTE> loadEdid(const string& filePath) {
 		return hardcodedEdid;
 	}
 
-	streamsize size = file.tellg();
+	const streamsize size = file.tellg();
+	if (size < 128 || size > 128 * 256 || size % 128 != 0) {
+		vddlog("w", "Custom EDID has an invalid size. Using the default EDID.");
+		return hardcodedEdid;
+	}
 	file.seekg(0, ios::beg);
 
 	vector<BYTE> buffer(size);
@@ -3560,6 +3719,26 @@ vector<BYTE> loadEdid(const string& filePath) {
 		vddlog("i", "Using hardcoded edid");
 		return hardcodedEdid;
 	}
+}
+
+static vector<BYTE> LoadDisplayId()
+{
+	const std::filesystem::path path = std::filesystem::path(confpath) / L"user_displayid.bin";
+	std::ifstream file(path, std::ios::binary | std::ios::ate);
+	const auto length = file ? static_cast<std::streamoff>(file.tellg()) : 0;
+	if (length < 5 || length > 64 * 1024) {
+		vddlog("w", "DisplayID file is missing or has an invalid size. Using EDID.");
+		return {};
+	}
+	file.seekg(0);
+	vector<BYTE> data(static_cast<size_t>(length));
+	constexpr BYTE edidSignature[] = {0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00};
+	if (!file.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(length)) ||
+		(data.size() >= sizeof(edidSignature) && std::equal(std::begin(edidSignature), std::end(edidSignature), data.begin()))) {
+		vddlog("w", "Expected a standalone DisplayID descriptor. Using EDID.");
+		return {};
+	}
+	return data;
 }
 
 int maincalc() {
@@ -3628,7 +3807,11 @@ IndirectDeviceContext::~IndirectDeviceContext()
 
 void IndirectDeviceContext::InitAdapter()
 {
+	DetectIddCx111Features();
 	maincalc();
+	if (customDisplayId && HasIddCx111Feature(IDDCX_DEVICE_FEATURES_1_11_DISPLAY_ID_ONLY)) {
+		m_DisplayId = LoadDisplayId();
+	}
 	stringstream logStream;
 
 	// ==============================
@@ -3644,6 +3827,7 @@ void IndirectDeviceContext::InitAdapter()
 
 	IDDCX_ADAPTER_CAPS AdapterCaps = {};
 	AdapterCaps.Size = sizeof(AdapterCaps);
+	AdapterCaps.StaticDesktopReencodeFrameCount = initialDesktopReencodeFrameCount;
 
 	if (IDD_IS_FUNCTION_AVAILABLE(IddCxSwapChainReleaseAndAcquireBuffer2)) {
 		AdapterCaps.Flags = IDDCX_ADAPTER_FLAGS_CAN_PROCESS_FP16;
@@ -3724,95 +3908,69 @@ void IndirectDeviceContext::FinishInit()
 	}
 }
 
-void IndirectDeviceContext::CreateMonitor(unsigned int index) {
-	wstring logMessage = L"Creating Monitor: " + to_wstring(index + 1);
-	string narrowLogMessage = WStringToString(logMessage);
-	vddlog("i", narrowLogMessage.c_str());
+void IndirectDeviceContext::CreateMonitor(unsigned int index)
+{
+	WDF_OBJECT_ATTRIBUTES attributes;
+	WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attributes, IndirectDeviceContextWrapper);
+	attributes.EvtCleanupCallback = [](WDFOBJECT object) {
+		auto* context = WdfObjectGet_IndirectDeviceContextWrapper(object);
+		delete context->i2c;
+		context->i2c = nullptr;
+	};
 
-	// ==============================
-	// TODO: In a real driver, the EDID should be retrieved dynamically from a connected physical monitor. The EDID
-	// provided here is purely for demonstration, as it describes only 640x480 @ 60 Hz and 800x600 @ 60 Hz. Monitor
-	// manufacturers are required to correctly fill in physical monitor attributes in order to allow the OS to optimize
-	// settings like viewing distance and scale factor. Manufacturers should also use a unique serial number every
-	// single device to ensure the OS can tell the monitors apart.
-	// ==============================
+	IDDCX_MONITOR_INFO info{};
+	info.Size = sizeof(info);
+	info.MonitorType = DISPLAYCONFIG_OUTPUT_TECHNOLOGY_HDMI;
+	info.ConnectorIndex = index;
+	info.MonitorDescription.Size = sizeof(info.MonitorDescription);
+	CoCreateGuid(&info.MonitorContainerId);
 
-	WDF_OBJECT_ATTRIBUTES Attr;
-	WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&Attr, IndirectDeviceContextWrapper);
-
-	IDDCX_MONITOR_INFO MonitorInfo = {};
-	MonitorInfo.Size = sizeof(MonitorInfo);
-	MonitorInfo.MonitorType = DISPLAYCONFIG_OUTPUT_TECHNOLOGY_HDMI;
-	MonitorInfo.ConnectorIndex = index;
-	MonitorInfo.MonitorDescription.Size = sizeof(MonitorInfo.MonitorDescription);
-	MonitorInfo.MonitorDescription.Type = IDDCX_MONITOR_DESCRIPTION_TYPE_EDID;
-	//MonitorInfo.MonitorDescription.DataSize = sizeof(s_KnownMonitorEdid);        can no longer use size of as converted to vector
-	if (s_KnownMonitorEdid.size() > UINT_MAX)
-	{
-		vddlog("e", "Edid size passes UINT_Max, escape to prevent loading borked display");
-	}
-	else
-	{
-		MonitorInfo.MonitorDescription.DataSize = static_cast<UINT>(s_KnownMonitorEdid.size());
-	}
-	//MonitorInfo.MonitorDescription.pData = const_cast<BYTE*>(s_KnownMonitorEdid);
-	// Changed from using const_cast to data() to safely access the EDID data.
-	// This improves type safety and code readability, as it eliminates the need for casting 
-	// and ensures we are directly working with the underlying container of known monitor EDID data.
-	MonitorInfo.MonitorDescription.pData = IndirectDeviceContext::s_KnownMonitorEdid.data();
-
-
-
-
-
-
-	// ==============================
-	// TODO: The monitor's container ID should be distinct from "this" device's container ID if the monitor is not
-	// permanently attached to the display adapter device object. The container ID is typically made unique for each
-	// monitor and can be used to associate the monitor with other devices, like audio or input devices. In this
-	// sample we generate a random container ID GUID, but it's best practice to choose a stable container ID for a
-	// unique monitor or to use "this" device's container ID for a permanent/integrated monitor.
-	// ==============================
-
-	// Create a container ID
-	CoCreateGuid(&MonitorInfo.MonitorContainerId);
-	vddlog("d", "Created container ID");
-
-	IDARG_IN_MONITORCREATE MonitorCreate = {};
-	MonitorCreate.ObjectAttributes = &Attr;
-	MonitorCreate.pMonitorInfo = &MonitorInfo;
-
-	// Create a monitor object with the specified monitor descriptor
-	IDARG_OUT_MONITORCREATE MonitorCreateOut;
-	NTSTATUS Status = IddCxMonitorCreate(m_Adapter, &MonitorCreate, &MonitorCreateOut);
-	if (NT_SUCCESS(Status))
-	{
-		vddlog("d", "Monitor created successfully.");
-		m_Monitor = MonitorCreateOut.MonitorObject;
-
-		// Associate the monitor with this device context
-		auto* pContext = WdfObjectGet_IndirectDeviceContextWrapper(MonitorCreateOut.MonitorObject);
-		pContext->pContext = this;
-
-		// Tell the OS that the monitor has been plugged in
-		IDARG_OUT_MONITORARRIVAL ArrivalOut;
-		Status = IddCxMonitorArrival(m_Monitor, &ArrivalOut);
-		if (NT_SUCCESS(Status))
-		{
-			vddlog("d", "Monitor arrival successfully reported.");
+	auto createMonitor = [&](IDDCX_MONITOR_DESCRIPTION_TYPE type, std::vector<BYTE>& descriptor) {
+		info.MonitorDescription.Type = type;
+		info.MonitorDescription.DataSize = static_cast<UINT>(descriptor.size());
+		info.MonitorDescription.pData = descriptor.data();
+		IDARG_IN_MONITORCREATE arguments{};
+		arguments.ObjectAttributes = &attributes;
+		arguments.pMonitorInfo = &info;
+		IDARG_OUT_MONITORCREATE created{};
+		NTSTATUS status = IddCxMonitorCreate(m_Adapter, &arguments, &created);
+		if (!NT_SUCCESS(status)) {
+			return status;
 		}
-		else
-		{
-			stringstream ss;
-			ss << "Failed to report monitor arrival. Status: " << Status;
-			vddlog("e", ss.str().c_str());
+
+		auto* context = WdfObjectGet_IndirectDeviceContextWrapper(created.MonitorObject);
+		context->pContext = this;
+		if (virtualI2c && IDD_IS_FIELD_AVAILABLE(IDD_CX_CLIENT_CONFIG, EvtIddCxMonitorI2CTransmitAndReceive)) {
+			try {
+				context->i2c = type == IDDCX_MONITOR_DESCRIPTION_TYPE_EDID
+					? new VirtualMonitorI2c(descriptor) : new VirtualMonitorI2c(std::vector<BYTE>{});
+			}
+			catch (const std::bad_alloc&) {
+				WdfObjectDelete(created.MonitorObject);
+				return static_cast<NTSTATUS>(STATUS_INSUFFICIENT_RESOURCES);
+			}
 		}
+		IDARG_OUT_MONITORARRIVAL arrived{};
+		status = IddCxMonitorArrival(created.MonitorObject, &arrived);
+		if (NT_SUCCESS(status)) {
+			m_Monitor = created.MonitorObject;
+		}
+		else {
+			WdfObjectDelete(created.MonitorObject);
+		}
+		return status;
+	};
+
+	if (!m_DisplayId.empty()) {
+		if (NT_SUCCESS(createMonitor(IDDCX_MONITOR_DESCRIPTION_TYPE_DISPLAYID, m_DisplayId))) {
+			vddlog("i", "Monitor arrived with a standalone DisplayID descriptor.");
+			return;
+		}
+		vddlog("w", "Windows rejected the DisplayID descriptor. Retrying with EDID.");
 	}
-	else
-	{
-		stringstream ss;
-		ss << "Failed to create monitor. Status: " << Status;
-		vddlog("e", ss.str().c_str());
+	const auto status = createMonitor(IDDCX_MONITOR_DESCRIPTION_TYPE_EDID, s_KnownMonitorEdid);
+	if (!NT_SUCCESS(status)) {
+		vddlog("e", ("Could not report the virtual monitor to Windows. Status: " + std::to_string(status)).c_str());
 	}
 }
 

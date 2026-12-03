@@ -86,6 +86,7 @@ namespace Microsoft
             HANDLE m_hAvailableBufferEvent;
             Microsoft::WRL::Wrappers::Thread m_hThread;
             Microsoft::WRL::Wrappers::Event m_hTerminateEvent;
+            Microsoft::WRL::Wrappers::Event m_hReencodeChangeEvent;
         };
 
         /// <summary>
@@ -123,6 +124,7 @@ namespace Microsoft
             std::mutex m_DeviceCacheMutex;
             std::map<LUID, std::shared_ptr<Direct3DDevice>, LuidComparator> m_DeviceCache;
             std::shared_ptr<Direct3DDevice> GetOrCreateDevice(LUID RenderAdapter);
+            std::vector<BYTE> m_DisplayId;
 
         protected:
 
