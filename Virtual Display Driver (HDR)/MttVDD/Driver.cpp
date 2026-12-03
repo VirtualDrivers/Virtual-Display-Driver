@@ -142,6 +142,23 @@ namespace
 		return (g_IddCx111Features.load() & static_cast<UINT>(feature)) != 0;
 	}
 
+	bool IsPipeClientAdministrator(HANDLE pipe)
+	{
+		if (!ImpersonateNamedPipeClient(pipe)) {
+			return false;
+		}
+
+		alignas(DWORD) BYTE administrators[SECURITY_MAX_SID_SIZE];
+		DWORD sidSize = sizeof(administrators);
+		BOOL isMember = FALSE;
+		const bool checked = CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, administrators, &sidSize) &&
+			CheckTokenMembership(nullptr, administrators, &isMember);
+		if (!RevertToSelf()) {
+			RaiseFailFastException(nullptr, nullptr, 0);
+		}
+		return checked && isMember;
+	}
+
 	bool SetDesktopReencodeFrameCount(const std::wstring& value)
 	{
 		if (value.empty() || value.find_first_not_of(L"0123456789") != std::wstring::npos) {
@@ -2341,6 +2358,9 @@ void HandleClient(HANDLE hPipe) {
 			if (!HasIddCx111Feature(IDDCX_DEVICE_FEATURES_1_11_UPDATE_REENCODE_COUNT) ||
 				!IDD_IS_FUNCTION_AVAILABLE(IddCxSwapChainUpdateStaticDesktopReencodeFrameCount)) {
 				SendToPipe("ERROR IDDCX_REENCODE_UNAVAILABLE");
+			}
+			else if (!IsPipeClientAdministrator(hPipe)) {
+				SendToPipe("ERROR REENCODECOUNT_ACCESS_DENIED");
 			}
 			else if (SetDesktopReencodeFrameCount(bufferwstr.substr(17))) {
 				SendToPipe("QUEUED REENCODECOUNT");

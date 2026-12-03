@@ -117,7 +117,7 @@ private:
             return false;
         }
         std::memcpy(data, reply_.data(), replySize_);
-        std::fill(data + replySize_, data + size, 0);
+        std::fill(data + replySize_, data + size, uint8_t{0});
         replySize_ = 0;
         return true;
     }
