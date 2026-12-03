@@ -1,0 +1,6 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.version.1.10.0.schema.json
+PackageIdentifier: VirtualDrivers.Virtual-Display-Driver
+PackageVersion: 26.12.3
+DefaultLocale: en-US
+ManifestType: version
+ManifestVersion: 1.10.0

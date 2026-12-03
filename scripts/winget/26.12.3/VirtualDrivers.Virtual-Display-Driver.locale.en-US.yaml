@@ -1,0 +1,21 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
+PackageIdentifier: VirtualDrivers.Virtual-Display-Driver
+PackageVersion: 26.12.3
+PackageLocale: en-US
+Publisher: PyroSoft Productions
+PublisherUrl: https://pyrosoft.pro/
+PublisherSupportUrl: https://github.com/VirtualDrivers/Virtual-Display-Driver/issues
+Author: Mike Rodriguez
+PackageName: Virtual Display Driver
+PackageUrl: https://github.com/VirtualDrivers/Virtual-Display-Driver
+License: MIT
+LicenseUrl: https://github.com/VirtualDrivers/Virtual-Display-Driver/blob/master/LICENSE
+ShortDescription: Install and manage virtual displays on Windows with Virtual Driver Control.
+Description: Virtual Driver Control installs the Virtual Display Driver and lets you add virtual displays, choose display modes, and manage driver settings.
+Tags:
+- display
+- display-driver
+- virtual-display
+ReleaseNotesUrl: https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/tag/26.12.3
+ManifestType: defaultLocale
+ManifestVersion: 1.10.0
