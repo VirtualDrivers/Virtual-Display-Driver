@@ -4,7 +4,7 @@
 
 Create a virtual display for Sunshine and Moonlight, give OBS or a VR setup an extra screen, or keep a headless PC ready for remote access. Windows sees it as a display you can extend your desktop to, with your choice of resolution and refresh rate.
 
-**[Download the latest release](https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/latest)** · [Quick start](#quick-start) · [Watch the setup guide](#watch-the-setup-guide) · [Compare options](#compare-windows-virtual-display-options) · [Get help](#troubleshooting)
+**[Download the latest release](https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/latest)** · [Quick start](#quick-start) · [Watch the setup guide](#watch-the-setup-guide) · [Compare options](#comparison-with-other-idds) · [Get help](#troubleshooting)
 
 ![Virtual Driver Control 2.0.0 showing the driver online, a physical monitor, and one virtual display](https://github.com/user-attachments/assets/2ea81660-1e7c-4c50-94d8-6244b6337b8b)
 
@@ -56,41 +56,36 @@ MikeTheTech walks through Virtual Display Driver setup in the 25.7.23 release. T
 
 [Watch on YouTube](https://youtu.be/jN5YnHlC0fE)
 
-## Compare Windows virtual display options
+## Comparison with other IDDs
 
-Standalone drivers fit workflows where you manage displays yourself. Streaming hosts can create a display when a client connects and remove it when the session ends. Some desktop apps share the same driver and offer different controls around it.
+The chart compares Windows indirect display drivers using project documentation and public packages checked on December 2, 2026. **—** means unavailable in the package shown. A blank cell means the feature was unconfirmed. **INF** marks the IddCx extension declared in the package.
 
-This comparison reflects published documentation and the Windows packages available on December 2, 2026. Signing describes the driver catalog in the indicated package. **—** means the feature was unconfirmed in the material reviewed.
-
-| Option | Display control and modes | Driver signing | Color | Driver packages | Custom EDID |
-| --- | --- | --- | --- | --- | --- |
-| **[Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/tag/26.12.2)** | Standalone Control app, tray menu, custom resolutions and refresh rates | SignPath release catalog | 8/10-bit SDR, 10/12-bit HDR on Windows 11 23H2+ | x64, ARM64 | Yes |
-| [Easy Virtual Display](https://github.com/KtzeAbyss/Easy-Virtual-Display/releases/tag/v0.2.0) | Desktop app, tray and CLI. Up to 8 displays and 5 custom modes | Bundles Microsoft-signed Parsec VDD 0.45 | SDR with the bundled 0.45 driver | x64 | Fixed EDID in bundled driver |
-| [virtual-display-rs](https://github.com/MolotovCherry/virtual-display-rs) | Desktop app with up to 10 displays and per-monitor resolutions and refresh rates | Project certificate in v0.3.1 | SDR | x64 | — |
-| [nomi-san/parsec-vdd](https://github.com/nomi-san/parsec-vdd) | Desktop controller for Parsec’s driver. Adjusts resolution, refresh rate, and orientation | Bundles Microsoft-signed Parsec VDD 0.45 | SDR with the bundled 0.45 driver | x64 | Fixed EDID in bundled driver |
-| [Amyuni USB Mobile Monitor](https://www.amyuni.com/downloads/usbmmidd_v2.zip) | Command-line tools. Up to 4 displays and 10 custom resolutions via the registry | Microsoft-signed catalog in `usbmmidd_v2` | SDR | x86, x64 | — |
-| [ge9/IddSampleDriver](https://github.com/ge9/IddSampleDriver) | Sample-based driver configured through `option.txt` | Test catalog in 0.0.1.4 | SDR | x64 | — |
-| [RustDeskIddDriver sample](https://github.com/rustdesk-org/RustDeskIddDriver) | Standalone sample driver and test app | Test catalog in v0.4 | SDR | x86, x64 | — |
-| [Apollo with SudoVDA](https://github.com/ClassicOldSong/Apollo) | Streaming host creates a display that matches the client’s resolution and frame rate | Project certificate in Apollo 0.4.6 | 8/10-bit SDR, 10/12-bit HDR. Full HDR support documented on Windows 11 24H2 | x64 | — |
-| [Foundation Sunshine with ZakoDisplay](https://github.com/AlkaidLab/foundation-sunshine) | Streaming host with headless display management and custom resolutions and refresh rates | Test catalog in standalone ZakoDisplay 0.18.2 | SDR and HDR, including a 12-bit HDR mode documented by ZakoDisplay | x64 | Yes |
-| [Parsec Virtual Displays](https://support.parsec.app/hc/en-us/articles/32381733729044-Multiple-Monitors-and-Virtual-Displays) | One headless fallback display available to all Parsec users. Warp and Teams can add up to 3 displays | Microsoft-signed catalog in Parsec VDD 0.45 | SDR with the 0.45 driver | x64 in 0.45 package | Fixed EDID in 0.45 driver |
+![Comparison of 10 Windows indirect display options by IddCx version, signing, SDR, HDR, hardware cursor, configuration, ARM64, EDID, and fractional refresh rates](docs/images/idd-comparison.png)
 
 <details>
-<summary>IddCx, hardware cursor, and fractional refresh rates</summary>
+<summary>Text version and project links</summary>
 
-| Option | IddCx in checked INF | Hardware cursor | Fractional refresh rates |
-| --- | --- | --- | --- |
-| Virtual Display Driver 26.12.2 | 1.2 extension. Newer APIs are enabled when Windows provides them | Yes | Yes |
-| Easy Virtual Display, nomi-san/parsec-vdd, and Parsec VDD 0.45 | 1.2 extension in the shared 0.45 driver. The nomi-san docs list IddCx 1.5 for its 0.45 feature set | — | — |
-| Apollo with SudoVDA 0.4.6 | 1.2 extension | — | — |
-| Foundation Sunshine with ZakoDisplay 0.18.2 | 1.2 extension in the standalone driver | Yes | — |
-| Amyuni, ge9, RustDesk sample, and virtual-display-rs | 1.2 extension in the checked packages | — | — |
-
-The INF value is the extension the package requests from Windows. Runtime feature support depends on what the driver implements and what Windows exposes. [Microsoft IddCx versions](https://learn.microsoft.com/en-us/windows-hardware/drivers/display/iddcx-versions)
+| Project | Iddcx version | Signed | SDR | HDR | H-Cursor | Tweakable | ARM64 Support | Custom EDID | Floating Point Refresh Rates |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| [Virtual-Display-Driver (HDR)](https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/tag/26.12.2) | 1.10 | ✅ | ✅ (8/10-bit) | ✅ (10/12-bit) | ✅ | ✅ | ✅¹ | ✅ | ✅ |
+| [usbmmidd_v2](https://www.amyuni.com/downloads/usbmmidd_v2.zip) | 1.2 INF | ✅ | ✅ (8-bit) | — | — | ✅ | — |  |  |
+| [virtual-display-rs](https://github.com/MolotovCherry/virtual-display-rs) | 1.5 | Project cert. | ✅ (8-bit) | — | ✅ | ✅ | — |  |  |
+| [parsec-vdd](https://github.com/nomi-san/parsec-vdd) | 1.5 | ✅ | ✅ (8-bit) | — | ✅ | ✅ | — | — |  |
+| [IddSampleDriver](https://github.com/ge9/IddSampleDriver) | 1.2 | Test cert. | ✅ (8-bit) | — | — | ✅ | — |  |  |
+| [RustDeskIddDriver](https://github.com/rustdesk-org/RustDeskIddDriver) | 1.2 INF | Test cert. | ✅ (8-bit) | — | — |  | — |  |  |
+| [Apollo / SudoVDA](https://github.com/ClassicOldSong/Apollo) | 1.10 | Project cert. | ✅ (8/10-bit) | ✅² (10/12-bit) |  | ✅ | — |  |  |
+| [Foundation Sunshine / ZakoDisplay](https://github.com/AlkaidLab/foundation-sunshine) | 1.10 | Test cert.³ | ✅ (10-bit) | ✅ (12-bit) | ✅ | ✅ | — | ✅ |  |
+| [Easy Virtual Display⁴](https://github.com/KtzeAbyss/Easy-Virtual-Display/releases/tag/v0.2.0) | 1.5 | ✅ | ✅ (8-bit) | — | ✅ | ✅ | — | — |  |
+| [Parsec Virtual Displays⁴](https://support.parsec.app/hc/en-us/articles/32381733729044-Multiple-Monitors-and-Virtual-Displays) | 1.5 | ✅ | ✅ (8-bit) | — | ✅ | Limited | — | — |  |
 
 </details>
 
-[SudoVDA documentation](https://github.com/SudoMaker/SudoVDA) · [ZakoDisplay documentation](https://github.com/qiin2333/zako-vdd) · [ZakoDisplay 0.18.2 package](https://github.com/qiin2333/zako-vdd/releases/tag/v0.18.2) · [Parsec VDD installation](https://support.parsec.app/hc/en-us/articles/32381178803604-VDD-Overview-Prerequisites-and-Installation)
+A checkmark under **Signed** indicates release signing. Project and test certificates are labeled separately.
+
+1. Virtual Display Driver 26.12.2 includes a signed ARM64 driver-only package. VDD HDR is available on Windows 11 23H2 and later. [Release packages](https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/tag/26.12.2)
+2. SudoVDA documents full HDR support on Windows 11 24H2. Availability on 23H2 varies. [SudoVDA documentation](https://github.com/SudoMaker/SudoVDA)
+3. The test certificate is from the standalone ZakoDisplay 0.18.2 package. [ZakoDisplay release](https://github.com/qiin2333/zako-vdd/releases/tag/v0.18.2)
+4. Easy Virtual Display and nomi-san/parsec-vdd bundle Parsec VDD 0.45. The Parsec row describes that same driver in Parsec’s own app. [Easy Virtual Display 0.2.0](https://github.com/KtzeAbyss/Easy-Virtual-Display/releases/tag/v0.2.0) · [Parsec setup](https://support.parsec.app/hc/en-us/articles/32381178803604-VDD-Overview-Prerequisites-and-Installation)
 
 ## Advanced setup
 
