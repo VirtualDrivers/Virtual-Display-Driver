@@ -12,3 +12,15 @@
 5. Click "Have Disk..." and click the "Browse..." button. Navigate to the extracted files and select the inf file.
 
 6. You are done! Go to display settings to customize the resolution of the additional displays. These displays show up in Oculus and should be able to be streamed from.
+## IddCx 1.11 options
+
+Build the x64 or ARM64 driver with the Windows 28000 SDK and WDK. The release build keeps the existing minimum IddCx target. The driver queries Windows for the individual 1.11 capabilities before creating an adapter.
+
+| Setting | Behavior |
+| --- | --- |
+| `D3D12SwapChain` | Use a D3D12 device and command queue for IddCx buffers when Windows and the selected GPU support them. The driver falls back to D3D11 if setup fails. |
+| `CustomDisplayId` | Read `user_displayid.bin` from the configuration folder as a standalone DisplayID descriptor. Windows must support DisplayID-only monitor descriptions. The driver falls back to EDID when the file is unavailable or Windows rejects it. |
+| `VirtualI2c` | Enable the atomic I2C callback and the paired legacy callbacks on compatible runtimes. The virtual display serves its EDID and read-only DDC/CI identity queries. |
+| `StaticDesktopReencodeFrameCount` | Set the adapter’s initial static desktop reencode count. The default is `0`. |
+
+The first three options default to `false`. Restart the driver after changing the XML. `GETIDDCXFEATURES` returns the OS feature mask. `SETREENCODECOUNT <unsigned integer>` queues an override for current and subsequent swap chains until the driver restarts. Driver logs report the result of applying the override. [Microsoft’s IddCx 1.11 documentation](https://learn.microsoft.com/en-us/windows-hardware/drivers/display/iddcx1-dot-11-updates)

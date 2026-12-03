@@ -73,9 +73,16 @@
     <!-- === CUSTOM EDID CONFIGURATION === -->
     <edid>
         <CustomEdid>false</CustomEdid>       <!-- Use custom "user_edid.bin" file -->
+        <CustomDisplayId>false</CustomDisplayId>
         <PreventSpoof>false</PreventSpoof>   <!-- Prevent manufacturer ID spoofing -->
         <EdidCeaOverride>false</EdidCeaOverride> <!-- Override CEA extension block -->
     </edid>
+
+    <iddcx>
+        <D3D12SwapChain>false</D3D12SwapChain>
+        <VirtualI2c>false</VirtualI2c>
+        <StaticDesktopReencodeFrameCount>0</StaticDesktopReencodeFrameCount>
+    </iddcx>
 
     <!-- === EDID INTEGRATION SYSTEM === -->
     <edid_integration>
