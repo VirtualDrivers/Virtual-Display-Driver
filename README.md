@@ -33,6 +33,7 @@ For the driver-only ZIP, extract the archive and follow the manual Device Manage
 
 - **Manage your displays live.** See physical and virtual screens in the same layout, add or remove virtual displays, and configure custom resolutions and fractional refresh rates.
 - **Set up HDR, EDID, and GPU selection.** Adjust color settings, inspect an EDID file or export a monitor profile in **EDID Lab**, and choose a render adapter under **GPU**. HDR requires Windows 11 23H2 or later.
+- **Check IddCx 1.11 support.** Open **Settings → IddCx 1.11** to see which features your system supports, import a DisplayID descriptor, enable virtual I²C, or change the static desktop reencode count.
 - **Manage the driver from one app.** Check the installed version, install updates, restart the device, view logs, and back up or restore driver settings.
 
 ### Run from the tray
@@ -67,7 +68,7 @@ The chart compares Windows indirect display drivers using published packages, so
 
 | Project | IddCx version | Signed | SDR | HDR | D3D12 | H-Cursor | Tweakable | Communication | ARM64 Support | Custom EDID | Floating Point Refresh Rates |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| [Virtual-Display-Driver (HDR)](https://github.com/VirtualDrivers/Virtual-Display-Driver/pull/537) | 1.11⁵ Draft | ✅¹ | ✅ (8/10-bit) | ✅ (10/12-bit) | ✅ | ✅ | ✅ | XML / Pipes | ✅¹ | ✅ | ✅ |
+| [Virtual-Display-Driver (HDR)](https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/latest) | 1.11 | ✅¹ | ✅ (8/10-bit) | ✅ (10/12-bit) | ✅ | ✅ | ✅ | XML / Pipes | ✅¹ | ✅ | ✅ |
 | [Apollo / SudoVDA](https://github.com/ClassicOldSong/Apollo/releases/tag/v0.4.6) | 1.10 | Project cert. | ✅ (8/10-bit) | ✅² (10/12-bit) | — | ✅ | ✅ | IOCTLs / Registry | — | — | ✅² (HDR path) |
 | [Foundation Sunshine / ZakoDisplay](https://github.com/AlkaidLab/foundation-sunshine) | 1.10 | Test cert.³ | ✅ (8/10-bit) | ✅ (10/12-bit) | — | ✅ | ✅ | XML / IOCTLs | — | ✅ | ✅ |
 | [parsec-vdd⁴](https://github.com/nomi-san/parsec-vdd/releases/tag/v0.45.1) | 1.9 | ✅ | ✅ (8-bit) | — | — | ✅ | ✅ | IOCTLs / Registry | — |  | — |
@@ -82,11 +83,10 @@ The chart compares Windows indirect display drivers using published packages, so
 
 A checkmark under **Signed** indicates release signing. Project and test certificates are labeled separately.
 
-1. Virtual Display Driver 26.12.2 includes signed x64 and ARM64 driver-only packages. VDD HDR is available on Windows 11 23H2 and later. The driver accepts decimal refresh rates in its XML settings. [Release packages](https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/tag/26.12.2) · [Refresh rate settings code](https://github.com/VirtualDrivers/Virtual-Display-Driver/blob/26.12.2/Virtual%20Display%20Driver%20%28HDR%29/MttVDD/Driver.cpp#L2619-L2631)
+1. Virtual Display Driver ships signed x64 and ARM64 driver-only packages. D3D12 activates automatically when the Windows runtime and selected GPU support it. HDR is available on Windows 11 23H2 and later. The driver accepts decimal refresh rates in its XML settings. [Release packages](https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/latest) · [Microsoft’s IddCx 1.11 documentation](https://learn.microsoft.com/en-us/windows-hardware/drivers/display/iddcx1-dot-11-updates) · [Refresh rate settings code](https://github.com/VirtualDrivers/Virtual-Display-Driver/blob/26.12.2/Virtual%20Display%20Driver%20%28HDR%29/MttVDD/Driver.cpp#L2619-L2631)
 2. Apollo 0.4.6 documents fractional rates such as 59.95 Hz. SudoVDA keeps millihertz precision on its HDR-capable mode path and rounds to whole Hz on the legacy path. SudoVDA documents full HDR support on Windows 11 24H2. [Apollo configuration](https://github.com/ClassicOldSong/Apollo/blob/v0.4.6/docs/configuration.md) · [SudoVDA mode code](https://github.com/SudoMaker/SudoVDA/blob/a4b09fa2aa731a964d0cb5d139cb1e6240e4da12/Virtual%20Display%20Driver%20%28HDR%29/SudoVDA/Driver.cpp#L159-L175) · [SudoVDA documentation](https://github.com/SudoMaker/SudoVDA)
 3. The ZakoDisplay 0.18.2 package uses a test certificate and accepts decimal refresh rates in its XML settings. Foundation Sunshine also offers an older Windows 10 driver package. [Foundation package versions](https://github.com/AlkaidLab/foundation-sunshine/blob/master/third_party/licenses/README.md) · [ZakoDisplay refresh settings](https://github.com/qiin2333/zako-vdd/blob/v0.18.2/ZakoVDD/Config/DriverSettings.cpp#L253-L293)
 4. All three entries use Parsec VDD 0.45. The driver accepts whole-Hz custom modes through the registry. The checked driver binary targets IddCx 1.9 and its INF declares 1.2. [Parsec driver package](https://builds.parsec.app/vdd/parsec-vdd-0.45.0.0.exe) · [Parsec advanced configuration](https://support.parsec.app/hc/en-us/articles/32361359271444-VDD-Advanced-Configuration) · [Easy Virtual Display driver download](https://github.com/KtzeAbyss/Easy-Virtual-Display/blob/v0.2.0/scripts/fetch-vdd.mjs)
-5. The VDD development candidate targets IddCx 1.11 and uses D3D12 automatically on compatible systems. The downloadable 26.12.2 release targets IddCx 1.10. D3D12 needs a compatible Windows runtime and graphics adapter. [IddCx 1.11 candidate](https://github.com/VirtualDrivers/Virtual-Display-Driver/pull/537) · [Microsoft’s IddCx 1.11 documentation](https://learn.microsoft.com/en-us/windows-hardware/drivers/display/iddcx1-dot-11-updates)
 
 In VDD, Control sends live commands over a named pipe and saves settings to XML. SudoVDA uses Windows device I/O control calls (IOCTLs) for live commands and the registry for settings. ZakoDisplay 0.18.2 uses XML with registry overrides and an IOCTL control interface. [VDD control transport](https://github.com/VirtualDrivers/Virtual-Display-Driver/blob/26.12.2/Virtual%20Display%20Driver%20%28HDR%29/MttVDD/Driver.cpp) · [SudoVDA commands](https://github.com/SudoMaker/SudoVDA/blob/a4b09fa2aa731a964d0cb5d139cb1e6240e4da12/Common/Include/sudovda-ioctl.h) · [SudoVDA settings](https://github.com/SudoMaker/SudoVDA#config) · [ZakoDisplay control transport](https://github.com/qiin2333/zako-vdd/blob/v0.18.2/ZakoVDD/Control/ControlTransport.cpp)
 
@@ -118,7 +118,7 @@ git clone --recurse-submodules https://github.com/VirtualDrivers/Virtual-Display
 
 For an existing checkout, initialize the submodule with `git submodule update --init --recursive`.
 
-On Windows, install Visual Studio with C++ build tools and a matching Windows SDK and Windows Driver Kit. Open `Virtual Display Driver (HDR)/MttVDD.sln` and select the target architecture before building. [Build guide](https://github.com/VirtualDrivers/Virtual-Display-Driver/wiki/Build-your-own-version-of-VDD) · [CI build configuration](https://github.com/VirtualDrivers/Virtual-Display-Driver/blob/master/.github/workflows/ci-validation.yml)
+On Windows, install Visual Studio 2026 with C++ build tools and the matching Windows 28000 SDK and WDK. Open `Virtual Display Driver (HDR)/MttVDD.sln` and select the target architecture before building. [Build guide](https://github.com/VirtualDrivers/Virtual-Display-Driver/wiki/Build-your-own-version-of-VDD) · [CI build configuration](https://github.com/VirtualDrivers/Virtual-Display-Driver/blob/master/.github/workflows/ci-validation.yml)
 
 The companion app has its own source repository. [Virtual Driver Control on GitHub](https://github.com/VirtualDrivers/Virtual-Driver-Control)
 
