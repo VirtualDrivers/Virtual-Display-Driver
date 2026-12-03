@@ -58,34 +58,36 @@ MikeTheTech walks through Virtual Display Driver setup in the 25.7.23 release. T
 
 ## Comparison with other IDDs
 
-The chart compares Windows indirect display drivers using project documentation and public packages checked on December 2, 2026. **—** means unavailable in the package shown. A blank cell means the feature was unconfirmed. **INF** marks the IddCx extension declared in the package.
+The chart compares Windows indirect display drivers using published packages, source code, and project documentation checked on December 2, 2026. The IddCx column shows the build target. **Floating Point Refresh Rates** means you can configure a fractional rate such as 59.94 Hz. **—** means the feature is unavailable through the package’s supported settings. A blank cell means the feature was unconfirmed.
 
 ![Comparison of 10 Windows indirect display options by IddCx version, signing, SDR, HDR, hardware cursor, configuration, ARM64, EDID, and fractional refresh rates](docs/images/idd-comparison.png)
 
 <details>
 <summary>Text version and project links</summary>
 
-| Project | Iddcx version | Signed | SDR | HDR | H-Cursor | Tweakable | ARM64 Support | Custom EDID | Floating Point Refresh Rates |
+| Project | IddCx version | Signed | SDR | HDR | H-Cursor | Tweakable | ARM64 Support | Custom EDID | Floating Point Refresh Rates |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | [Virtual-Display-Driver (HDR)](https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/tag/26.12.2) | 1.10 | ✅ | ✅ (8/10-bit) | ✅ (10/12-bit) | ✅ | ✅ | ✅¹ | ✅ | ✅ |
-| [Apollo / SudoVDA](https://github.com/ClassicOldSong/Apollo) | 1.10 | Project cert. | ✅ (8/10-bit) | ✅² (10/12-bit) |  | ✅ | — |  |  |
-| [Foundation Sunshine / ZakoDisplay](https://github.com/AlkaidLab/foundation-sunshine) | 1.10 | Test cert.³ | ✅ (10-bit) | ✅ (12-bit) | ✅ | ✅ | — | ✅ |  |
-| [virtual-display-rs](https://github.com/MolotovCherry/virtual-display-rs) | 1.5 | Project cert. | ✅ (8-bit) | — | ✅ | ✅ | — |  |  |
-| [parsec-vdd](https://github.com/nomi-san/parsec-vdd) | 1.5 | ✅ | ✅ (8-bit) | — | ✅ | ✅ | — | — |  |
-| [Easy Virtual Display⁴](https://github.com/KtzeAbyss/Easy-Virtual-Display/releases/tag/v0.2.0) | 1.5 | ✅ | ✅ (8-bit) | — | ✅ | ✅ | — | — |  |
-| [Parsec Virtual Displays⁴](https://support.parsec.app/hc/en-us/articles/32381733729044-Multiple-Monitors-and-Virtual-Displays) | 1.5 | ✅ | ✅ (8-bit) | — | ✅ | Limited | — | — |  |
-| [usbmmidd_v2](https://www.amyuni.com/downloads/usbmmidd_v2.zip) | 1.2 INF | ✅ | ✅ (8-bit) | — | — | ✅ | — |  |  |
-| [IddSampleDriver](https://github.com/ge9/IddSampleDriver) | 1.2 | Test cert. | ✅ (8-bit) | — | — | ✅ | — |  |  |
-| [RustDeskIddDriver](https://github.com/rustdesk-org/RustDeskIddDriver) | 1.2 INF | Test cert. | ✅ (8-bit) | — | — |  | — |  |  |
+| [Apollo / SudoVDA](https://github.com/ClassicOldSong/Apollo/releases/tag/v0.4.6) | 1.10 | Project cert. | ✅ (8/10-bit) | ✅² (10/12-bit) | ✅ | ✅ | — | — | ✅² (HDR path) |
+| [Foundation Sunshine / ZakoDisplay](https://github.com/AlkaidLab/foundation-sunshine) | 1.10 | Test cert.³ | ✅ (8/10-bit) | ✅ (10/12-bit) | ✅ | ✅ | — | ✅ | ✅ |
+| [parsec-vdd⁴](https://github.com/nomi-san/parsec-vdd/releases/tag/v0.45.1) | 1.9 | ✅ | ✅ (8-bit) | — | ✅ | ✅ | — |  | — |
+| [Easy Virtual Display⁴](https://github.com/KtzeAbyss/Easy-Virtual-Display/releases/tag/v0.2.0) | 1.9 | ✅ | ✅ (8-bit) | — | ✅ | ✅ | — |  | — |
+| [Parsec Virtual Displays⁴](https://support.parsec.app/hc/en-us/articles/32381733729044-Multiple-Monitors-and-Virtual-Displays) | 1.9 | ✅ | ✅ (8-bit) | — | ✅ | ✅ | — |  | — |
+| [virtual-display-rs](https://github.com/MolotovCherry/virtual-display-rs/releases/tag/v0.3.1) | 1.4 | Project cert. | ✅ (8-bit) | — | — | ✅ | — | — | — |
+| [RustDeskIddDriver](https://github.com/rustdesk-org/RustDeskIddDriver/releases/tag/v0.4) | 1.4 | Test cert. | ✅ (8-bit) | — | — | Limited | — | — | — |
+| [usbmmidd_v2](https://www.amyuni.com/downloads/usbmmidd_v2.zip) | 1.2 | ✅ | ✅ (8-bit) | — |  | ✅ | — |  | — |
+| [IddSampleDriver](https://github.com/ge9/IddSampleDriver/releases/tag/0.0.1.4) | 1.0 | Test cert. | ✅ (8-bit) | — | — | ✅ | — | — | — |
 
 </details>
 
 A checkmark under **Signed** indicates release signing. Project and test certificates are labeled separately.
 
-1. Virtual Display Driver 26.12.2 includes a signed ARM64 driver-only package. VDD HDR is available on Windows 11 23H2 and later. [Release packages](https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/tag/26.12.2)
-2. SudoVDA documents full HDR support on Windows 11 24H2. Availability on 23H2 varies. [SudoVDA documentation](https://github.com/SudoMaker/SudoVDA)
-3. The test certificate is from the standalone ZakoDisplay 0.18.2 package. [ZakoDisplay release](https://github.com/qiin2333/zako-vdd/releases/tag/v0.18.2)
-4. Easy Virtual Display and nomi-san/parsec-vdd bundle Parsec VDD 0.45. The Parsec row describes that same driver in Parsec’s own app. [Easy Virtual Display 0.2.0](https://github.com/KtzeAbyss/Easy-Virtual-Display/releases/tag/v0.2.0) · [Parsec setup](https://support.parsec.app/hc/en-us/articles/32381178803604-VDD-Overview-Prerequisites-and-Installation)
+1. Virtual Display Driver 26.12.2 includes a signed ARM64 driver-only package. VDD HDR is available on Windows 11 23H2 and later. The driver accepts decimal refresh rates in its XML settings. [Release packages](https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/tag/26.12.2) · [Refresh rate settings code](https://github.com/VirtualDrivers/Virtual-Display-Driver/blob/26.12.2/Virtual%20Display%20Driver%20%28HDR%29/MttVDD/Driver.cpp#L2619-L2631)
+2. Apollo 0.4.6 documents fractional rates such as 59.95 Hz. SudoVDA keeps millihertz precision on its HDR-capable mode path and rounds to whole Hz on the legacy path. SudoVDA documents full HDR support on Windows 11 24H2. [Apollo configuration](https://github.com/ClassicOldSong/Apollo/blob/v0.4.6/docs/configuration.md) · [SudoVDA mode code](https://github.com/SudoMaker/SudoVDA/blob/a4b09fa2aa731a964d0cb5d139cb1e6240e4da12/Virtual%20Display%20Driver%20%28HDR%29/SudoVDA/Driver.cpp#L159-L175) · [SudoVDA documentation](https://github.com/SudoMaker/SudoVDA)
+3. The ZakoDisplay 0.18.2 package uses a test certificate and accepts decimal refresh rates in its XML settings. Foundation Sunshine also offers an older Windows 10 driver package. [Foundation package versions](https://github.com/AlkaidLab/foundation-sunshine/blob/master/third_party/licenses/README.md) · [ZakoDisplay refresh settings](https://github.com/qiin2333/zako-vdd/blob/v0.18.2/ZakoVDD/Config/DriverSettings.cpp#L253-L293)
+4. All three entries use Parsec VDD 0.45. The driver accepts whole-Hz custom modes through the registry. The checked driver binary targets IddCx 1.9 and its INF declares 1.2. [Parsec driver package](https://builds.parsec.app/vdd/parsec-vdd-0.45.0.0.exe) · [Parsec advanced configuration](https://support.parsec.app/hc/en-us/articles/32361359271444-VDD-Advanced-Configuration) · [Easy Virtual Display driver download](https://github.com/KtzeAbyss/Easy-Virtual-Display/blob/v0.2.0/scripts/fetch-vdd.mjs)
+
+virtual-display-rs, RustDeskIddDriver, and ge9’s IddSampleDriver use integer-Hz mode inputs. Amyuni’s package documents custom width and height through the registry and supplies no refresh-rate setting. [virtual-display-rs mode code](https://github.com/MolotovCherry/virtual-display-rs/blob/v0.3.1/virtual-display-driver/src/callbacks.rs#L169-L187) · [RustDeskIddDriver mode code](https://github.com/rustdesk-org/RustDeskIddDriver/blob/v0.4/RustDeskIddDriver/Driver.cpp#L100-L111) · [IddSampleDriver settings code](https://github.com/ge9/IddSampleDriver/blob/0.0.1.4/IddSampleDriver/Driver.cpp#L115-L122) · [Amyuni package and instructions](https://www.amyuni.com/downloads/usbmmidd_v2.zip)
 
 ## Advanced setup
 
