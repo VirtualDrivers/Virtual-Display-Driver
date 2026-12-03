@@ -12,6 +12,8 @@
 #include <avrt.h>
 #include <wrl.h>
 
+#include <atomic>
+#include <list>
 #include <memory>
 #include <vector>
 #include <map>
@@ -65,27 +67,38 @@ namespace Microsoft
             Microsoft::WRL::ComPtr<ID3D11DeviceContext> DeviceContext;
         };
 
+        class IndirectDeviceContext;
+
         /// <summary>
         /// Manages a thread that consumes buffers from an indirect display swap-chain object.
         /// </summary>
         class SwapChainProcessor
         {
         public:
-            SwapChainProcessor(IDDCX_SWAPCHAIN hSwapChain, std::shared_ptr<Direct3DDevice> Device, HANDLE NewFrameEvent);
+            SwapChainProcessor(IndirectDeviceContext& adapter, IDDCX_SWAPCHAIN swapChain, LUID renderAdapter);
             ~SwapChainProcessor();
+            bool Start(HANDLE newFrameEvent);
+            void RequestStop();
+            void StopForUnassign();
+            bool HasExited() const;
 
         private:
             static DWORD CALLBACK RunThread(LPVOID Argument);
 
             void Run();
-            void RunCore();
+            void RunCore(const Direct3DDevice& device);
+            bool StopRequested() const;
 
-        public:
+            enum class State { Initializing, Processing, UnassignedBeforeProcessing, Unassigned, Releasing };
+
+            IndirectDeviceContext& m_Adapter;
             IDDCX_SWAPCHAIN m_hSwapChain;
-            std::shared_ptr<Direct3DDevice> m_Device;
-            HANDLE m_hAvailableBufferEvent;
+            LUID m_RenderAdapter;
+            std::atomic<State> m_State{State::Initializing};
+            Microsoft::WRL::Wrappers::Event m_hAvailableBufferEvent;
             Microsoft::WRL::Wrappers::Thread m_hThread;
             Microsoft::WRL::Wrappers::Event m_hTerminateEvent;
+            Microsoft::WRL::Wrappers::Event m_hFrameLoopStopped;
             Microsoft::WRL::Wrappers::Event m_hReencodeChangeEvent;
         };
 
@@ -116,10 +129,15 @@ namespace Microsoft
 
             void CreateMonitor(unsigned int index);
 
-            void AssignSwapChain(IDDCX_MONITOR Monitor, IDDCX_SWAPCHAIN SwapChain, LUID RenderAdapter, HANDLE NewFrameEvent);
+            NTSTATUS AssignSwapChain(IDDCX_MONITOR Monitor, IDDCX_SWAPCHAIN SwapChain, LUID RenderAdapter, HANDLE NewFrameEvent);
             void UnassignSwapChain(IDDCX_MONITOR Monitor);
 
         private:
+            friend class SwapChainProcessor;
+
+            using ProcessorList = std::list<std::pair<IDDCX_MONITOR, SwapChainProcessor>>;
+            void ReapRetiredProcessors();
+
             // Keep Direct3D releases in WDF device cleanup, after the monitor workers stop.
             std::mutex m_DeviceCacheMutex;
             std::map<LUID, std::shared_ptr<Direct3DDevice>, LuidComparator> m_DeviceCache;
@@ -133,7 +151,8 @@ namespace Microsoft
             IDDCX_MONITOR m_Monitor;
             IDDCX_MONITOR m_Monitor2;
 
-            std::map<IDDCX_MONITOR, std::unique_ptr<SwapChainProcessor>> m_ProcessingThreads;
+            ProcessorList m_ProcessingThreads;
+            ProcessorList m_RetiredProcessors;
             std::mutex m_ProcessingThreadsMutex;
 
         public:
