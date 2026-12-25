@@ -1,0 +1,43 @@
+name: MaplePointer Windows
+on:
+  push:
+    branches: [dev, master]
+    paths:
+      - 'MaplePointer/**'
+      - '.github/workflows/maple-pointer.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: MaplePointer
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+          sparse-checkout: MaplePointer
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Unit and protocol tests
+        run: python -m unittest discover -s tests -v
+      - name: Exercise two real Win32 processes
+        run: python app.py --self-test
+      - name: Package and verify the executable
+        shell: cmd
+        run: call build.cmd
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: MaplePointer-Windows-x64
+          path: |
+            MaplePointer/dist/MaplePointer.exe
+            MaplePointer/README.md
+          if-no-files-found: error
+          retention-days: 14
