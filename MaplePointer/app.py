@@ -239,7 +239,7 @@ class Panel:
             for n in range(8):
                 token, size, data = ptr.capture()
                 self.events.put(("image", gen, token, size, data))
-                pad.sweep(ptr, duration)
+                pad.sweep(ptr, duration, (token, size, data))
                 self.events.put(("ack", gen, n+1))
             token, size, data = ptr.capture()
             self.events.put(("image", gen, token, size, data))

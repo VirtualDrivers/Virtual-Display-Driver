@@ -3,6 +3,7 @@ import ctypes as c
 from ctypes import wintypes as w
 import os
 import struct
+import time
 import zlib
 from engine import Target, Stopped
 
@@ -155,6 +156,20 @@ class Windows:
         check(U.PostMessageW(dest.hwnd, msg, flags, ((p.y & 65535) << 16) | (p.x & 65535)))
 
     def capture(self, t, size):
+        # DWM can return success and a blank first frame for a newly mapped
+        # window. Retry the same client area with the ordinary GDI paint path.
+        # Never substitute a crop of the user's visible desktop.
+        for delay, flags in ((0, 3), (0.08, 1), (0.12, 3)):
+            if delay:
+                time.sleep(delay)
+            if self.check(t) != size:
+                raise Stopped("截图时目标窗口尺寸改变")
+            frame = self._capture_once(t, size, flags)
+            if frame is not None:
+                return frame
+        raise Stopped("无法取得有效画面，已停止")
+
+    def _capture_once(self, t, size, flags):
         width, height = size
         dc = check(G.CreateCompatibleDC(None))
         bitmap = old = None
@@ -163,8 +178,8 @@ class Windows:
             bits = c.c_void_p()
             bitmap = check(G.CreateDIBSection(dc, info, 0, c.byref(bits), None, 0))
             old = check(G.SelectObject(dc, bitmap))
-            if not same(t) or not U.PrintWindow(t.hwnd, dc, 3):  # CLIENTONLY | RENDERFULLCONTENT
-                raise Stopped("此窗口不支持后台取图")
+            if not same(t) or not U.PrintWindow(t.hwnd, dc, flags):
+                return None
             G.GdiFlush()
             data = c.string_at(bits, width * height * 4)
         finally:
@@ -176,5 +191,5 @@ class Windows:
         rgb = bytearray(width * height * 3)
         rgb[0::3], rgb[1::3], rgb[2::3] = data[2::4], data[1::4], data[0::4]
         if rgb.count(rgb[0]) == len(rgb):
-            raise Stopped("取图得到空白画面，已停止")
+            return None
         return png(size, rgb)

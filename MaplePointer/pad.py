@@ -35,6 +35,7 @@ api(U, "CreateWindowExW", H, w.DWORD, w.LPCWSTR, w.LPCWSTR, w.DWORD,
     I, I, I, I, H, H, H, H)
 api(U, "DefWindowProcW", L, H, w.UINT, W, L)
 api(U, "ShowWindow", I, H, I)
+api(U, "UpdateWindow", I, H)
 api(U, "BeginPaint", H, H, c.POINTER(Paint))
 api(U, "EndPaint", I, H, c.POINTER(Paint))
 api(U, "InvalidateRect", I, H, c.POINTER(R), I)
@@ -140,6 +141,8 @@ def run_pad(parent):
                                 style, 32, 44, r.right-r.left, r.bottom-r.top,
                                 None, None, instance, None))
     U.ShowWindow(h, 4)
+    U.UpdateWindow(h)
+    G.GdiFlush()
     U.SetTimer(h, 1, 1000, None)
     message = w.MSG()
     while U.GetMessageW(c.byref(message), None, 0, 0) > 0:
@@ -180,6 +183,8 @@ class Pad:
             for t in choices():
                 if t.kind == CLASS and t.title == TITLE + key:
                     self.target = t
+                    # Wait for the receiver to dispatch before requesting pixels.
+                    query(t, 0)
                     return t
             if self.process.poll() is not None:
                 break
@@ -198,11 +203,11 @@ class Pad:
         self.process = self.target = None
 
 
-def sweep(pointer, duration=1300):
+def sweep(pointer, duration=1300, snapshot=None):
     t = pointer.target
     initial_up, initial_move = query(t, 2), query(t, 3)
     start, end = (LEFT, RIGHT) if query(t, 0) < WIDTH // 2 else (RIGHT, LEFT)
-    key, size, image = pointer.capture()
+    key, size, image = snapshot or pointer.capture()
     if size != (WIDTH, HEIGHT) or not image.startswith(b"\x89PNG"):
         raise Stopped("测试窗口截图或尺寸异常")
     pointer.act(key, "drag", start, Y, end, Y, duration)
