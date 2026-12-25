@@ -3,6 +3,7 @@ import ctypes as c
 from ctypes import wintypes as w
 import os
 import subprocess
+import secrets
 import sys
 import time
 
@@ -12,6 +13,7 @@ from win32 import U, G, H, W, L, I, P, R, api, check, choices, same, Windows
 CLASS = "MaplePointer.Fader.1"
 WIDTH, HEIGHT, LEFT, RIGHT, Y = 432, 280, 48, 384, 164
 QUERY = 0x8000 + 37
+TITLE = "MaplePointer   /   AI  ·  Win32  ·  "
 PROC = c.WINFUNCTYPE(L, H, w.UINT, W, L)
 K = c.WinDLL("kernel32", use_last_error=True)
 
@@ -134,7 +136,7 @@ def run_pad(parent):
     style, ex = 0x00C80000, 0x08000080  # caption + system menu, no activate, tool window
     r = R(0, 0, WIDTH, HEIGHT)
     check(U.AdjustWindowRectEx(c.byref(r), style, False, ex))
-    h = check(U.CreateWindowExW(ex, CLASS, "MaplePointer   /   AI  ·  Win32",
+    h = check(U.CreateWindowExW(ex, CLASS, TITLE + os.environ.get("MAPLE_PAD_ID", ""),
                                 style, 32, 44, r.right-r.left, r.bottom-r.top,
                                 None, None, instance, None))
     U.ShowWindow(h, 4)
@@ -167,12 +169,16 @@ class Pad:
         if not getattr(sys, "frozen", False):
             cmd.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "app.py"))
         cmd.extend(["--pad", str(os.getpid())])
-        env = dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1")
+        # A one-file bootloader can run Python under a different PID from Popen.
+        # The worker belongs to this instance; share its runtime and use a per-launch
+        # window identifier. Pin the actual receiver HWND/PID/TID after discovery.
+        key = secrets.token_hex(6)
+        env = dict(os.environ, MAPLE_PAD_ID=key)
         self.process = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                         creationflags=subprocess.CREATE_NO_WINDOW, env=env)
         for _ in range(200):
             for t in choices():
-                if t.pid == self.process.pid and t.kind == CLASS:
+                if t.kind == CLASS and t.title == TITLE + key:
                     self.target = t
                     return t
             if self.process.poll() is not None:
