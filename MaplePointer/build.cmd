@@ -9,6 +9,7 @@ set "PY=.build-env\Scripts\python.exe"
 "%PY%" -m PyInstaller --noconfirm --clean --onefile --console --hide-console hide-early --name MaplePointer app.py || goto :fail
 dist\MaplePointer.exe --self-test || goto :fail
 dist\MaplePointer.exe --ui-test || goto :fail
+"%PY%" tests\packaged_mcp.py dist\MaplePointer.exe || goto :fail
 echo Built and tested: dist\MaplePointer.exe
 exit /b 0
 :fail

@@ -186,8 +186,8 @@ class Panel:
         self.stop()
         self.closed.set()
         # Let an in-flight drag post its release before daemon threads exit.
-        if p and p.down:
-            p.lock.acquire(timeout=0.25) and p.lock.release()
+        if p and p.down and p.lock.acquire(timeout=0.25):
+            p.lock.release()
         self.lab.close()
         self.root.destroy()
 
@@ -222,7 +222,7 @@ class Panel:
                 self.events.put(("done",))
         self.thread(work)
 
-    def demo(self):
+    def demo(self, duration=1300):
         if self.busy:
             self.stop()
             return
@@ -239,7 +239,7 @@ class Panel:
             for n in range(8):
                 token, size, data = ptr.capture()
                 self.events.put(("image", gen, token, size, data))
-                pad.sweep(ptr)
+                pad.sweep(ptr, duration)
                 self.events.put(("ack", gen, n+1))
             token, size, data = ptr.capture()
             self.events.put(("image", gen, token, size, data))
@@ -363,6 +363,42 @@ class Panel:
         self.root.after(35, self.tick)
 
 
+def exercise_panel(root, panel):
+    """Local Tk events only, with a real independent Win32 receiver."""
+    deadline = time.monotonic() + 25
+    started = False
+    passed = []
+
+    def exercise():
+        nonlocal started
+        if time.monotonic() >= deadline:
+            panel.close()
+            return
+        if not started:
+            panel.demo(duration=350)
+            panel.left.event_generate("<ButtonPress-1>", x=80, y=164)
+            started = True
+        if panel.busy:
+            x = 30 + int(time.monotonic() * 300) % 230
+            panel.left.event_generate("<B1-Motion>", x=x, y=164, state=256)
+            root.after(40, exercise)
+            return
+        panel.left.event_generate("<ButtonRelease-1>", x=80, y=164)
+        if (panel.verified == 8 and panel.overlap > 0 and panel.photo is not None
+                and not panel.holding and panel.current() is None):
+            passed.append(panel.overlap)
+        else:
+            print("Panel test:", ascii(panel.line.get()), panel.verified, panel.overlap)
+        panel.close()
+
+    root.after(500, exercise)
+    root.after(30000, panel.close)
+    root.mainloop()
+    if not passed:
+        raise RuntimeError("Panel concurrent drag test failed")
+    print("PASS: GUI preview, 8 verified drags,", passed[0], "overlapping synthetic Tk motion events")
+
+
 def main():
     if sys.platform != "win32":
         raise SystemExit("MaplePointer requires Windows 10/11.")
@@ -381,8 +417,9 @@ def main():
         y = max(0, (root.winfo_screenheight()-height)//2-18)
         root.geometry("+%d+%d" % (x, y))
         if sys.argv[1:] == ["--ui-test"]:
-            root.after(350, panel.close)
-        root.mainloop()
+            exercise_panel(root, panel)
+        else:
+            root.mainloop()
 
 
 if __name__ == "__main__":
