@@ -3,7 +3,7 @@ import base64
 import json
 import sys
 
-from engine import Stopped
+from engine import Stopped, VIEWS
 
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 COORD = {"type": "integer", "minimum": 0}
@@ -23,7 +23,13 @@ TOOLS = [
     tool("move", "Send a mouse move at (x,y) within a fresh screenshot.", BASE),
     tool("click", "Left click in a fresh screenshot. Verify the effect with another screenshot.", BASE),
     tool("drag", "Drag the left button from x,y to end_x,end_y. Recheck after each action.",
-         dict(BASE, end_x=COORD, end_y=COORD, duration_ms={"type": "integer", "minimum": 80, "maximum": 4000}))
+         dict(BASE, end_x=COORD, end_y=COORD, duration_ms={"type": "integer", "minimum": 80, "maximum": 4000})),
+    tool("fl_view", "Toggle an FL Studio view with the default FL shortcut. Recheck screenshot.",
+         {"frame": FRAME, "view": {"type": "string", "enum": list(VIEWS)}}),
+    tool("fl_volume", "Set an FL mixer fader via Type in value. Point at the thumb center, supply "
+         "the exact track name (e.g. Insert 1), -48 to 0 dB, one decimal. Recheck screenshot.",
+         dict(BASE, track={"type": "string", "minLength": 1, "maxLength": 100},
+              db={"type": "number", "minimum": -48, "maximum": 0, "multipleOf": 0.1}))
 ]
 
 
@@ -40,10 +46,20 @@ def call(pointer, name, args):
     if name == "screenshot":
         frame, (w, h), data = pointer.capture()
         info = {"frame": frame, "width": w, "height": h, "virtual_pointer": pointer.pos}
+        info["pointer_blocked"] = pointer.pointer_blocked
+        if pointer.fl_enabled:
+            info["fl_controls"] = ["click (step buttons only)", "fl_view", "fl_volume"]
+            info["visible_menus_allowed"] = pointer.visible_menu
+            info["input_notice"] = "No raw drags or moves. Use fl_volume for faders, never global input."
+        elif pointer.pointer_blocked:
+            info["input_notice"] = "FL Studio can move the real cursor. Mouse input blocked. Never fall back to global input."
         return [text(json.dumps(info)), {"type": "image", "mimeType": "image/png",
                                         "data": base64.b64encode(data).decode("ascii")}]
     if not isinstance(args["frame"], str):
         raise ValueError("无效截图标识")
+    if name in ("fl_view", "fl_volume"):
+        pointer.fl(action=name[3:], **args)
+        return [text("FL GUI command posted. Verify with a new screenshot before continuing.")]
     x, y = pointer.act(kind=name, **args)
     return [text("Posted to (%d, %d). App response unconfirmed. Check screenshot before continuing." % (x, y))]
 
@@ -61,7 +77,7 @@ def handle(msg, current):
         version = p.get("protocolVersion")
         reply["result"] = {"protocolVersion": version if version in VERSIONS else VERSIONS[0],
                            "capabilities": {"tools": {}},
-                           "serverInfo": {"name": "MaplePointer", "version": "0.1.0"},
+                           "serverInfo": {"name": "MaplePointer", "version": "0.2.0"},
                            "instructions": "Use only this server for the selected window. Never fall back to global input."}
     elif m == "ping":
         reply["result"] = {}

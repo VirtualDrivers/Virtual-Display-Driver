@@ -146,5 +146,5 @@ class PointerTests(unittest.TestCase):
             bridge.serve(lambda: None, lambda: None)
         r = [json.loads(line) for line in out.buffer.getvalue().splitlines()]
         self.assertEqual([v["id"] for v in r], [0, 1, 2])
-        self.assertEqual(len(r[1]["result"]["tools"]), 4)
+        self.assertEqual(len(r[1]["result"]["tools"]), 6)
         self.assertTrue(r[2]["result"]["isError"])

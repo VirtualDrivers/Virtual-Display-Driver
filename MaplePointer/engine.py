@@ -4,6 +4,8 @@ import threading
 import time
 from dataclasses import dataclass
 
+VIEWS = {"playlist": 5, "rack": 6, "piano_roll": 7, "mixer": 9}
+
 
 @dataclass(frozen=True)
 class Target:
@@ -12,6 +14,11 @@ class Target:
     tid: int
     kind: str
     title: str
+    fl_host: bool = False
+
+    @property
+    def is_fl(self):
+        return self.fl_host or self.kind in ("TFruityLoopsMainForm", "TFXForm")
 
 
 class Stopped(RuntimeError):
@@ -31,8 +38,15 @@ def path(start, end, steps):
 
 class Pointer:
     """One local grant per target. Stop is irreversible; a new grant needs the user."""
-    def __init__(self, native, target, clock=time.monotonic, wait=time.sleep):
+    def __init__(self, native, target, clock=time.monotonic, wait=time.sleep, *,
+                 fl_enabled=False, visible_menu=False):
         self.io, self.target = native, target
+        # Even a button-down on an FL control can reposition the global
+        # cursor before the next foreground check. Refuse before posting.
+        self.pointer_blocked = isinstance(target, Target) and target.is_fl
+        self.fl_enabled = bool(fl_enabled and self.pointer_blocked and target.kind == "TFruityLoopsMainForm")
+        self.visible_menu = bool(self.fl_enabled and visible_menu)
+        self.fl_frame = None
         self.clock, self.wait = clock, wait
         self.stopped = threading.Event()
         self.lock = threading.Lock()
@@ -64,15 +78,60 @@ class Pointer:
                 self._check(size)
                 key = secrets.token_hex(8)
                 self.frame = (key, size, self.clock() + 30)
+                self.fl_frame = image if self.fl_enabled else None
                 return key, size, image
             except Exception as exc:
                 self.stop(str(exc))
                 raise
 
-    def act(self, frame, kind, x, y, end_x=None, end_y=None, duration_ms=450):
+    def fl(self, frame, action, *, x=None, y=None, view=None, track=None, db=None):
         with self.lock:
             if not self.frame or self.frame[0] != frame or self.clock() >= self.frame[2]:
                 raise Stopped("截图已失效，请重新截图")
+            size = self.frame[1]
+            self.frame = None
+            if not self.fl_enabled:
+                raise Stopped("未在本地授权 FL 主窗口操作")
+            xy = value = None
+            if action == "view":
+                if not isinstance(view, str) or view not in VIEWS:
+                    raise ValueError("不支持的 FL 视图")
+                value = VIEWS[view]
+            elif action in ("step", "volume"):
+                xy = point(x, y, size)
+                if action == "volume":
+                    if (not isinstance(track, str) or not track.strip()
+                            or len(track) > 100 or not track.isprintable()):
+                        raise ValueError("请输入 FL 轨道原名，如 Insert 1")
+                    if (type(db) not in (int, float) or not -48 <= db <= 0
+                            or round(db, 1) != db):
+                        raise ValueError("音量须为 -48 至 0 dB，最多一位小数")
+                    value = "%.1f" % db
+            else:
+                raise ValueError("不支持的 FL 操作")
+            try:
+                before = self.io.foreground()
+                self._check(size, before)
+                self.io.fl_action(self, size, before, action, xy, track, value)
+                self._check(size, before)
+                self.pos = xy
+                return xy
+            except Exception as exc:
+                self.stop(str(exc))
+                raise
+            finally:
+                self.fl_frame = None
+
+    def act(self, frame, kind, x, y, end_x=None, end_y=None, duration_ms=450):
+        if self.fl_enabled and kind == "click":
+            return self.fl(frame, "step", x=x, y=y)
+        with self.lock:
+            if not self.frame or self.frame[0] != frame or self.clock() >= self.frame[2]:
+                raise Stopped("截图已失效，请重新截图")
+            if self.pointer_blocked:
+                self.fl_frame = None
+                self.frame = None
+                raise Stopped("FL Studio 可能移动系统鼠标，已拦截指针操作。请勿改用全局鼠标。")
             size = self.frame[1]
             start = point(x, y, size)
             if kind not in ("move", "click", "drag"):

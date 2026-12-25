@@ -1,6 +1,7 @@
 """Win32 window-only backend. Does not synthesize global input or capture a desktop."""
 import ctypes as c
 from ctypes import wintypes as w
+from dataclasses import replace
 import os
 import struct
 import time
@@ -70,11 +71,14 @@ def title(hwnd):
 
 def choices():
     targets = []
+    fl_pids = set()
 
     @ENUM
     def collect(hwnd, _):
+        pid, tid, kind = identity(hwnd)
+        if kind == "TFruityLoopsMainForm":
+            fl_pids.add(pid)
         if U.IsWindowVisible(hwnd) and not U.IsIconic(hwnd) and hwnd != U.GetShellWindow():
-            pid, tid, kind = identity(hwnd)
             name = title(hwnd)
             if (pid and pid != os.getpid() and name and kind not in
                     ("Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "#32768")):
@@ -82,7 +86,7 @@ def choices():
         return 1
 
     check(U.EnumWindows(collect, 0))
-    return targets
+    return [replace(t, fl_host=True) if t.pid in fl_pids else t for t in targets]
 
 
 def chunk(kind, data):
@@ -193,3 +197,40 @@ class Windows:
         if rgb.count(rgb[0]) == len(rgb):
             return None
         return png(size, rgb)
+
+    def fl_action(self, pointer, size, before, action, xy=None, track=None, number=None):
+        import fl_ui
+        from fl_controls import locate
+        t = pointer.target
+
+        def guard():
+            fl_ui.unchanged(t, before, size, pointer.stopped, allow_modal=(action == 'volume'))
+            if action == 'volume' and not pointer.visible_menu and not fl_ui.hidden_by_shell(t):
+                raise Stopped("FL 未被系统隐藏，已阻止音量菜单。可在其他桌面尝试或在本地允许弹窗。")
+
+        guard()
+        if action == 'view':
+            fl_ui.toggle_view(t, number, guard)
+            return
+        fader = action == 'volume'
+        dest = self.hit(t, xy)
+        panel = 'TFXForm' if fader else 'TStepSeqForm'
+        if not fl_ui.panel(t, dest, panel):
+            raise Stopped("仅支持混音器音量推子和通道机架步进按钮")
+        start = locate(pointer.fl_frame, size, xy, fader)
+        fresh = self.capture(t, size)
+        if locate(fresh, size, xy, fader) != start or self.hit(t, start) != dest:
+            raise Stopped("控件已移动，请重新截图")
+        guard()
+        if fader:
+            fl_ui.enter_db(t, dest, start, number, track, guard, pointer.visible_menu)
+        else:
+            self.post(t, dest, 'move', start, False)
+            guard()
+            self.post(t, dest, 'down', start, False)
+            try:
+                time.sleep(.035)
+            finally:
+                self.post(t, dest, 'up', start, True)
+            time.sleep(.15)
+        guard()

@@ -6,7 +6,7 @@ import sys
 import threading
 import time
 import tkinter as tk
-from tkinter import ttk
+from tkinter import messagebox, ttk
 
 import bridge
 from engine import Pointer, Stopped
@@ -51,7 +51,7 @@ class Panel:
         self.dim = self.origin = (0, 0)
         self.factor = 1
         self.mode = ""
-        root.title("枫窗  /  MaplePointer    0.1")
+        root.title("枫窗  /  MaplePointer    0.2")
         root.configure(bg=BG)
         root.resizable(False, False)
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -109,9 +109,22 @@ class Panel:
         controls.pack(fill="x", pady=(2, 7))
         for name, fn in [("重新截图", self.capture), ("执行选点", self.execute)]:
             self.btn(controls, name, fn).pack(side="left", padx=(0, 8))
-        self.txt(controls, "预览中选 1 点为单击，选 2 点为拖拽。第 3 次重新选点。", MUTED, 9).pack(side="left")
-        tk.Label(body, textvariable=self.line, font=(FONT, 10), bg=BG, fg=INK, anchor="w",
-                 justify="left", width=1, wraplength=750).pack(fill="x", ipady=5)
+        self.point_note = tk.StringVar(value="预览中选 1 点为单击，选 2 点为拖拽。第 3 次重新选点。")
+        self.txt(controls, self.point_note, MUTED, 9).pack(side="left")
+        self.flbar = tk.Frame(body, bg=BG)
+        for key, label in (("playlist","编排"), ("rack","机架"), ("piano_roll","钢琴卷帘"), ("mixer","混音器")):
+            self.btn(self.flbar, label, lambda view=key: self.fl_command(view)).pack(side="left", padx=(0, 4))
+        self.txt(self.flbar, "轨道", MUTED, 9).pack(side="left", padx=4)
+        self.track = ttk.Entry(self.flbar, width=12)
+        self.track.insert(0, "Insert 1")
+        self.track.pack(side="left", ipady=3)
+        self.level = ttk.Entry(self.flbar, width=5)
+        self.level.insert(0, "-6")
+        self.level.pack(side="left", padx=(8,3), ipady=3)
+        self.btn(self.flbar, "设置 dB", lambda: self.fl_command(None), MINT).pack(side="left")
+        self.hint = tk.Label(body, textvariable=self.line, font=(FONT, 10), bg=BG, fg=INK, anchor="w",
+                 justify="left", width=1, wraplength=750)
+        self.hint.pack(fill="x", ipady=5)
         self.refresh(initial=True)
         self.line.set("先点「双鼠标测试」，再按住左侧滑块来回拖动。测试窗口可被遮挡，请勿最小化。")
         self.thread(hotkey, self.stop, self.closed, self.events)
@@ -162,6 +175,9 @@ class Panel:
         self.paint_left()
 
     def blank(self):
+        if hasattr(self, "flbar"):
+            self.flbar.pack_forget()
+            self.point_note.set("预览中选 1 点为单击，选 2 点为拖拽。第 3 次重新选点。")
         self.preview.delete("all")
         self.preview.create_text(216, 140, text="尚未授权任何窗口", fill=MUTED, font=(FONT, 12))
         self.raw = self.photo = self.frame = None
@@ -198,11 +214,11 @@ class Panel:
         self.combo["values"] = ["%s  ·  %s" % (t.title[:58], t.pid) for t in self.windows]
         self.combo.set("请选择已打开的目标窗口")
 
-    def install(self, t, mode, gen):
+    def install(self, t, mode, gen, *, fl=False, visible_menu=False):
         with self.lock:
             if self.generation != gen:
                 raise Stopped("已取消")
-            self.pointer = Pointer(native.Windows(), t)
+            self.pointer = Pointer(native.Windows(), t, fl_enabled=fl, visible_menu=visible_menu)
             self.mode = mode
             return self.pointer
 
@@ -260,8 +276,29 @@ class Panel:
             return
         self.stop(clear=False)
         self.blank()
-        self.install(t, "target", self.generation)
-        self.label.set("02    已授权   /   " + t.title[:16])
+        fl = t.kind == "TFruityLoopsMainForm"
+        gen = self.generation
+        visible = False
+        if fl:
+            visible = messagebox.askyesnocancel(
+                "授权 FL Studio · 实验功能",
+                "是否允许音量菜单短暂置顶？\n\n"
+                "否（推荐）　仅当系统隐藏 FL 窗口和菜单时允许调音量。\n"
+                "是　允许当前桌面出现菜单，可能短暂遮挡你的窗口。\n"
+                "取消　不授权。\n\n"
+                "前两项均可截图、切换视图、点击步进格。使用默认快捷键、英文界面与 100% 缩放。请先在空工程测试。",
+                parent=self.root, default=messagebox.NO)
+            if (visible is None or gen != self.generation or not native.same(t)
+                    or native.title(t.hwnd) != t.title):
+                self.stop()
+                return
+        ptr = self.install(t, "target", gen, fl=fl, visible_menu=visible)
+        if ptr.fl_enabled:
+            self.point_note.set("FL · 在预览上点一步进格或推子中心，再选择相应操作。")
+            self.flbar.pack(fill="x", before=self.hint, pady=(2,5))
+        label = ("FL · 允许弹窗" if visible else "FL · 隐藏菜单保护") if fl else (
+            "FL · 仅截图" if ptr.pointer_blocked else "已授权")
+        self.label.set("02    " + label + "   /   " + t.title[:16])
         self.capture()
 
     def capture(self):
@@ -272,24 +309,61 @@ class Panel:
 
         def run(gen):
             self.events.put(("image", gen, *ptr.capture()))
-            self.events.put(("message", gen, "截图 30 秒内有效，每张图只允许一次操作。请核对目标后选点。"))
+            note = ("FL 支持步进格单击和视图切换。选推子中心并填写轨道原名后，可设置 -48 至 0 dB。" if ptr.fl_enabled
+                    else "FL 附属窗口仅允许截图，请选择主窗口。" if ptr.pointer_blocked
+                    else "截图 30 秒内有效，每张图只允许一次操作。请核对目标后选点。")
+            self.events.put(("message", gen, note))
         self.start(run)
 
     def mark(self, event):
-        if not self.current() or not self.frame or self.busy:
+        ptr = self.current()
+        if not ptr or (ptr.pointer_blocked and not ptr.fl_enabled) or not self.frame or self.busy:
             return
         x, y = ((event.x - self.origin[0])*self.factor, (event.y-self.origin[1])*self.factor)
         if 0 <= x < self.dim[0] and 0 <= y < self.dim[1]:
-            if len(self.points) == 2:
+            if len(self.points) == 2 or ptr.fl_enabled:
                 self.preview.delete("mark")
                 self.points.clear()
             self.points.append((x, y))
             self.preview.create_oval(event.x-5, event.y-5, event.x+5, event.y+5,
                                      fill="#ee8439", outline="white", tags="mark")
-            self.line.set(("单击 " if len(self.points) == 1 else "拖拽 ") + str(self.points))
+            self.line.set(("FL 控件中心 " if ptr.fl_enabled else
+                           "单击 " if len(self.points) == 1 else "拖拽 ") + str(self.points))
+
+    def fl_command(self, view):
+        ptr = self.current()
+        if not ptr or not ptr.fl_enabled or self.busy or not self.frame or ptr.stopped.is_set():
+            self.line.set("请先重新截图并确认窗口。")
+            return
+        if view:
+            opts = dict(action="view", view=view)
+        else:
+            if len(self.points) != 1:
+                self.line.set("请在截图上单击音量推子中心，只选一个点。")
+                return
+            try:
+                db = float(self.level.get())
+            except ValueError:
+                self.line.set("请输入 -48 至 0 的数字，最多一位小数。")
+                return
+            if not -48 <= db <= 0 or round(db, 1) != db or not self.track.get().strip():
+                self.line.set("请填写轨道原名和 -48 至 0 dB 的音量，最多一位小数。")
+                return
+            x, y = self.points[0]
+            opts = dict(action="volume", x=x, y=y, track=self.track.get().strip(), db=db)
+        key, self.frame = self.frame, None
+
+        def run(gen):
+            ptr.fl(key, **opts)
+            self.events.put(("image", gen, *ptr.capture()))
+            self.events.put(("message", gen, "界面已刷新。请核对目标轨道或视图是否符合预期。"))
+        self.start(run)
 
     def execute(self):
         ptr = self.current()
+        if ptr and ptr.pointer_blocked and (not ptr.fl_enabled or len(self.points) != 1):
+            self.line.set("FL 不支持直接拖动。选中一个步进格后点「执行选点」，调音量请用「设置 dB」。")
+            return
         if not ptr or ptr.stopped.is_set() or not self.points or not self.frame or self.busy:
             self.line.set("请先获取截图并在图中选点。")
             return

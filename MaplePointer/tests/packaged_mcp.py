@@ -23,11 +23,11 @@ def verify(exe):
     if responses[0]["result"]["protocolVersion"] != "2025-06-18":
         raise RuntimeError("Unexpected protocol version")
     names = {t["name"] for t in responses[1]["result"]["tools"]}
-    if names != {"screenshot", "click", "move", "drag"}:
+    if names != {"screenshot", "click", "move", "drag", "fl_volume", "fl_view"}:
         raise RuntimeError("Unexpected tools")
     if not responses[2]["result"].get("isError"):
         raise RuntimeError("A fresh instance must reject screenshots before consent")
-    print("PASS: packaged MCP initialization, 4 tools, refusal before local grant")
+    print("PASS: packaged MCP initialization, 6 tools, refusal before local grant")
 
 
 if __name__ == "__main__":
