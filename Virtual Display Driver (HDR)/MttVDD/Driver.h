@@ -127,7 +127,15 @@ namespace Microsoft
             void InitAdapter();
             void FinishInit();
 
-            void CreateMonitor(unsigned int index);
+            // Runtime monitor management (called from the pipe thread). These add or remove
+            // monitors on the existing adapter with IddCxMonitorArrival/IddCxMonitorDeparture;
+            // they never re-initialise the adapter.
+            NTSTATUS SetMonitorCount(unsigned int requestedCount, std::string& result);
+            NTSTATUS ReplugMonitors(std::string& result);
+            void AdapterGone(); // the device left D0, the adapter and its monitors are gone
+
+            // Upper bound for MaxMonitorsSupported headroom, so the count can grow at runtime.
+            static constexpr unsigned int kRuntimeMonitorCapacity = 16;
 
             NTSTATUS AssignSwapChain(IDDCX_MONITOR Monitor, IDDCX_SWAPCHAIN SwapChain, LUID RenderAdapter, HANDLE NewFrameEvent);
             void UnassignSwapChain(IDDCX_MONITOR Monitor);
@@ -144,12 +152,20 @@ namespace Microsoft
             std::shared_ptr<Direct3DDevice> GetOrCreateDevice(LUID RenderAdapter);
             std::vector<BYTE> m_DisplayId;
 
+            IDDCX_MONITOR CreateMonitor(unsigned int index);
+            void RemoveMonitorsFrom(size_t firstIndex); // caller holds m_MonitorsMutex
+            void CreateMonitorsUpTo(unsigned int count); // caller holds m_MonitorsMutex
+
         protected:
 
             WDFDEVICE m_WdfDevice;
             IDDCX_ADAPTER m_Adapter;
-            IDDCX_MONITOR m_Monitor;
-            IDDCX_MONITOR m_Monitor2;
+
+            // m_Monitors[i] is the monitor on connector i. Guarded by m_MonitorsMutex.
+            std::mutex m_MonitorsMutex;
+            std::vector<IDDCX_MONITOR> m_Monitors;
+            bool m_AdapterReady = false;
+            unsigned int m_MaxMonitors = 0;
 
             ProcessorList m_ProcessingThreads;
             ProcessorList m_RetiredProcessors;

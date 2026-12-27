@@ -70,6 +70,7 @@ extern "C" DRIVER_INITIALIZE DriverEntry;
 
 EVT_WDF_DRIVER_DEVICE_ADD VirtualDisplayDriverDeviceAdd;
 EVT_WDF_DEVICE_D0_ENTRY VirtualDisplayDriverDeviceD0Entry;
+EVT_WDF_DEVICE_D0_EXIT VirtualDisplayDriverDeviceD0Exit;
 
 EVT_IDD_CX_ADAPTER_INIT_FINISHED VirtualDisplayDriverAdapterInitFinished;
 EVT_IDD_CX_ADAPTER_COMMIT_MODES VirtualDisplayDriverAdapterCommitModes;
@@ -2168,12 +2169,65 @@ void logAvailableGPUs() {
 
 
 
-void ReloadDriver(HANDLE hPipe) {
-	auto* pContext = WdfObjectGet_IndirectDeviceContextWrapper(hPipe);
-	if (pContext && pContext->pContext) {
-		pContext->pContext->InitAdapter();
-		vddlog("i", "Adapter reinitialized");
+// The device context that pipe commands act on. Registered by the IndirectDeviceContext
+// constructor and cleared by its destructor. g_DeviceContextMutex is held for the whole
+// pipe operation, so the context cannot be destroyed while a command is using it.
+std::mutex g_DeviceContextMutex;
+IndirectDeviceContext* g_DeviceContext = nullptr;
+
+void loadSettings();
+
+// Re-reads the settings that shape the monitor description and modes. Values that are fixed
+// at device creation (I2C callbacks, adapter caps) still need a device restart to change.
+void ReloadMonitorSettings() {
+	customEdid = EnabledQuery(L"CustomEdidEnabled");
+	customDisplayId = EnabledQuery(L"CustomDisplayIdEnabled");
+	preventManufacturerSpoof = EnabledQuery(L"PreventMonitorSpoof");
+	edidCeaOverride = EnabledQuery(L"EdidCeaOverride");
+	HDRPlus = EnabledQuery(L"HDRPlusEnabled");
+	SDR10 = EnabledQuery(L"SDR10Enabled");
+	HDRCOLOUR = HDRPlus ? IDDCX_BITS_PER_COMPONENT_12 : IDDCX_BITS_PER_COMPONENT_10;
+	SDRCOLOUR = SDR10 ? IDDCX_BITS_PER_COMPONENT_10 : IDDCX_BITS_PER_COMPONENT_8;
+	hardwareCursor = EnabledQuery(L"HardwareCursorEnabled");
+
+	loadSettings();
+
+	if (gpuname.empty() || gpuname == L"default") {
+		const wstring adaptername = confpath + L"\\adapter.txt";
+		Options.Adapter.load(adaptername.c_str());
 	}
+	else {
+		Options.Adapter.xmlprovide(gpuname);
+	}
+}
+
+// Formerly re-ran InitAdapter() on a context fetched from the pipe handle, which is not a WDF
+// object (undefined behaviour) and re-initialised an adapter that already existed. That crashed
+// WUDFHost on every RELOAD_DRIVER, SETGPU and SETDISPLAYCOUNT. Now it re-plugs the monitors on
+// the existing adapter with freshly loaded settings.
+void ReloadDriver(HANDLE hPipe) {
+	UNREFERENCED_PARAMETER(hPipe);
+	std::lock_guard<std::mutex> lock(g_DeviceContextMutex);
+	if (!g_DeviceContext) {
+		SendToPipe("ERROR NO_DEVICE");
+		return;
+	}
+	std::string result;
+	g_DeviceContext->ReplugMonitors(result);
+	vddlog("i", result.c_str());
+	SendToPipe(result);
+}
+
+void SetDisplayCount(unsigned int count) {
+	std::lock_guard<std::mutex> lock(g_DeviceContextMutex);
+	if (!g_DeviceContext) {
+		SendToPipe("ERROR NO_DEVICE");
+		return;
+	}
+	std::string result;
+	g_DeviceContext->SetMonitorCount(count, result);
+	vddlog("i", result.c_str());
+	SendToPipe(result);
 }
 
 
@@ -2183,7 +2237,9 @@ void HandleClient(HANDLE hPipe) {
 	wchar_t buffer[128];
 	DWORD bytesRead;
 	BOOL result = ReadFile(hPipe, buffer, sizeof(buffer) - sizeof(wchar_t), &bytesRead, NULL);
-	if (result && bytesRead != 0) {
+	// A C++ exception escaping this thread (e.g. stoi on a malformed vdd_settings.xml during a
+	// reload) would terminate WUDFHost, so command handling is guarded.
+	if (result && bytesRead != 0) try {
 		buffer[bytesRead / sizeof(wchar_t)] = L'\0';
 		wstring bufferwstr(buffer);
 		int bufferSize = WideCharToMultiByte(CP_UTF8, 0, bufferwstr.c_str(), -1, nullptr, 0, nullptr, nullptr);
@@ -2321,38 +2377,51 @@ void HandleClient(HANDLE hPipe) {
 			vddlog("c", "Logged all GPUs");
 		}  
 		else if (wcsncmp(buffer, L"SETGPU", 6) == 0) {
-			std::wstring gpuName = buffer + 7;
-			gpuName = gpuName.substr(1, gpuName.size() - 2); 
-
-			int size_needed = WideCharToMultiByte(CP_UTF8, 0, gpuName.c_str(), static_cast<int>(gpuName.length()), nullptr, 0, nullptr, nullptr);
-			std::string gpuNameNarrow(size_needed, 0);
-			WideCharToMultiByte(CP_UTF8, 0, gpuName.c_str(), static_cast<int>(gpuName.length()), &gpuNameNarrow[0], size_needed, nullptr, nullptr);
-
-			vddlog("c", ("Setting GPU to: " + gpuNameNarrow).c_str());
-			if (UpdateXmlGpuSetting(gpuName.c_str())) {
-				vddlog("c", "Gpu Changed, Restarting Driver");
+			// buffer[6] is the terminator when the command has no argument.
+			std::wstring gpuName = buffer[6] == L'\0' ? std::wstring() : std::wstring(buffer + 7);
+			if (gpuName.size() >= 2 && gpuName.front() == L'"' && gpuName.back() == L'"') {
+				gpuName = gpuName.substr(1, gpuName.size() - 2);
+			}
+			if (gpuName.empty()) {
+				vddlog("e", "SETGPU needs a GPU name");
+				SendToPipe("ERROR INVALID_GPU");
 			}
 			else {
-				vddlog("e", "Failed to update GPU setting in XML. Restarting anyway");
+				int size_needed = WideCharToMultiByte(CP_UTF8, 0, gpuName.c_str(), static_cast<int>(gpuName.length()), nullptr, 0, nullptr, nullptr);
+				std::string gpuNameNarrow(size_needed, 0);
+				WideCharToMultiByte(CP_UTF8, 0, gpuName.c_str(), static_cast<int>(gpuName.length()), &gpuNameNarrow[0], size_needed, nullptr, nullptr);
+
+				vddlog("c", ("Setting GPU to: " + gpuNameNarrow).c_str());
+				if (UpdateXmlGpuSetting(gpuName.c_str())) {
+					vddlog("c", "Gpu Changed, re-plugging monitors");
+				}
+				else {
+					vddlog("e", "Failed to update GPU setting in XML. Re-plugging monitors anyway");
+				}
+				ReloadDriver(hPipe);
 			}
-			ReloadDriver(hPipe);
 		}
 		else if (wcsncmp(buffer, L"SETDISPLAYCOUNT", 15) == 0) {
 			vddlog("i", "Setting Display Count");
 
-			int newDisplayCount = 1;
-			swscanf_s(buffer + 15, L"%d", &newDisplayCount);
-
-			std::wstring displayLog = L"Setting display count  to " + std::to_wstring(newDisplayCount);
-			vddlog("c", WStringToString(displayLog).c_str());
-
-			if (UpdateXmlDisplayCountSetting(newDisplayCount)){
-				vddlog("c", "Display Count Changed, Restarting Driver");
+			int newDisplayCount = -1;
+			if (swscanf_s(buffer + 15, L"%d", &newDisplayCount) != 1 || newDisplayCount < 0 || newDisplayCount > 99) {
+				vddlog("e", "SETDISPLAYCOUNT needs a number from 0 to 99");
+				SendToPipe("ERROR INVALID_DISPLAYCOUNT");
 			}
 			else {
-				vddlog("e", "Failed to update display count setting in XML. Restarting anyway");
+				std::wstring displayLog = L"Setting display count to " + std::to_wstring(newDisplayCount);
+				vddlog("c", WStringToString(displayLog).c_str());
+
+				if (UpdateXmlDisplayCountSetting(newDisplayCount)) {
+					vddlog("c", "Display count saved to vdd_settings.xml");
+				}
+				else {
+					vddlog("e", "Failed to update display count setting in XML. Applying it for this session only");
+				}
+				// Same rule as loadSettings(): a count of 0 means one monitor.
+				SetDisplayCount(newDisplayCount == 0 ? 1u : static_cast<unsigned int>(newDisplayCount));
 			}
-			ReloadDriver(hPipe);
 		}
 		else if (wcsncmp(buffer, L"GETSETTINGS", 11) == 0) {
 			//query and return settings
@@ -2400,6 +2469,10 @@ void HandleClient(HANDLE hPipe) {
 			wcstombs_s(nullptr, &narrowString[0], size_needed, buffer, size_needed);
 			vddlog("e", narrowString.c_str());
 		}
+	}
+	catch (const std::exception& e) {
+		vddlog("e", (std::string("Pipe command failed: ") + e.what()).c_str());
+		SendToPipe("ERROR COMMAND_FAILED");
 	}
 	DisconnectNamedPipe(hPipe);
 	CloseHandle(hPipe);
@@ -2963,6 +3036,7 @@ NTSTATUS VirtualDisplayDriverDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT pDevice
 	// Register for power callbacks - in this sample only power-on is needed
 	WDF_PNPPOWER_EVENT_CALLBACKS_INIT(&PnpPowerCallbacks);
 	PnpPowerCallbacks.EvtDeviceD0Entry = VirtualDisplayDriverDeviceD0Entry;
+	PnpPowerCallbacks.EvtDeviceD0Exit = VirtualDisplayDriverDeviceD0Exit;
 	WdfDeviceInitSetPnpPowerEventCallbacks(pDeviceInit, &PnpPowerCallbacks);
 
 	IDD_CX_CLIENT_CONFIG IddConfig;
@@ -3132,6 +3206,19 @@ NTSTATUS VirtualDisplayDriverDeviceD0Entry(WDFDEVICE Device, WDF_POWER_DEVICE_ST
 	}
 
 
+	return STATUS_SUCCESS;
+}
+
+_Use_decl_annotations_
+NTSTATUS VirtualDisplayDriverDeviceD0Exit(WDFDEVICE Device, WDF_POWER_DEVICE_STATE TargetState)
+{
+	UNREFERENCED_PARAMETER(TargetState);
+	// The adapter and its monitors go away when the device leaves D0. Stop pipe commands from
+	// using their handles until D0 entry has created a new adapter.
+	auto* pContext = WdfObjectGet_IndirectDeviceContextWrapper(Device);
+	if (pContext && pContext->pContext) {
+		pContext->pContext->AdapterGone();
+	}
 	return STATUS_SUCCESS;
 }
 
@@ -3788,19 +3875,28 @@ std::shared_ptr<Direct3DDevice> IndirectDeviceContext::GetOrCreateDevice(LUID Re
 
 IndirectDeviceContext::IndirectDeviceContext(_In_ WDFDEVICE WdfDevice) :
 	m_WdfDevice(WdfDevice),
-	m_Adapter(nullptr),
-	m_Monitor(nullptr),
-	m_Monitor2(nullptr)
+	m_Adapter(nullptr)
 {
 	// Initialize Phase 5: Final Integration and Testing
 	NTSTATUS initStatus = InitializePhase5Integration();
 	if (!NT_SUCCESS(initStatus)) {
 		vddlog("w", "Phase 5 integration initialization completed with warnings");
 	}
+
+	std::lock_guard<std::mutex> lock(g_DeviceContextMutex);
+	g_DeviceContext = this;
 }
 
 IndirectDeviceContext::~IndirectDeviceContext()
 {
+	{
+		// Waits for a pipe command that is using this context to finish.
+		std::lock_guard<std::mutex> lock(g_DeviceContextMutex);
+		if (g_DeviceContext == this) {
+			g_DeviceContext = nullptr;
+		}
+	}
+
 	ProcessorList processors;
 	{
 		std::lock_guard<std::mutex> lock(m_ProcessingThreadsMutex);
@@ -3844,8 +3940,19 @@ void IndirectDeviceContext::InitAdapter()
 		logStream << "FP16 processing capability detected.";
 	}
 
+	// A new adapter (first start or D0 re-entry) has no monitors yet. Any handles from a previous
+	// adapter are gone with it.
+	{
+		std::lock_guard<std::mutex> lock(m_MonitorsMutex);
+		m_Monitors.clear();
+		m_AdapterReady = false;
+		// MaxMonitorsSupported cannot change after IddCxAdapterInitAsync, so leave headroom for
+		// SETDISPLAYCOUNT to add monitors at runtime.
+		m_MaxMonitors = max(numVirtualDisplays, kRuntimeMonitorCapacity);
+	}
+
 	// Declare basic feature support for the adapter (required)
-	AdapterCaps.MaxMonitorsSupported = numVirtualDisplays;
+	AdapterCaps.MaxMonitorsSupported = m_MaxMonitors;
 	AdapterCaps.EndPointDiagnostics.Size = sizeof(AdapterCaps.EndPointDiagnostics);
 	AdapterCaps.EndPointDiagnostics.GammaSupport = IDDCX_FEATURE_IMPLEMENTATION_NONE;
 	AdapterCaps.EndPointDiagnostics.TransmissionType = IDDCX_TRANSMISSION_TYPE_WIRED_OTHER;
@@ -3911,15 +4018,120 @@ void IndirectDeviceContext::InitAdapter()
 
 void IndirectDeviceContext::FinishInit()
 {
+	std::lock_guard<std::mutex> lock(m_MonitorsMutex);
 	Options.Adapter.apply(m_Adapter);
 	vddlog("i", "Applied Adapter configs.");
-	for (unsigned int i = 0; i < numVirtualDisplays; i++) {
-		CreateMonitor(i);
+	CreateMonitorsUpTo(numVirtualDisplays);
+	m_AdapterReady = true;
+}
+
+void IndirectDeviceContext::AdapterGone()
+{
+	std::lock_guard<std::mutex> lock(m_MonitorsMutex);
+	m_AdapterReady = false;
+	m_Monitors.clear();
+}
+
+void IndirectDeviceContext::CreateMonitorsUpTo(unsigned int count)
+{
+	count = min(count, m_MaxMonitors);
+	while (m_Monitors.size() < count) {
+		IDDCX_MONITOR monitor = CreateMonitor(static_cast<unsigned int>(m_Monitors.size()));
+		if (!monitor) {
+			break;
+		}
+		m_Monitors.push_back(monitor);
 	}
 }
 
-void IndirectDeviceContext::CreateMonitor(unsigned int index)
+void IndirectDeviceContext::RemoveMonitorsFrom(size_t firstIndex)
 {
+	// Highest connector first, so the remaining monitors keep their connector indices.
+	while (m_Monitors.size() > firstIndex) {
+		IDDCX_MONITOR monitor = m_Monitors.back();
+		m_Monitors.pop_back();
+		// IddCx unassigns the swap-chain (EvtIddCxMonitorUnassignSwapChain stops our worker) and
+		// destroys the monitor object. The handle must not be used or deleted afterwards.
+		NTSTATUS status = IddCxMonitorDeparture(monitor);
+		stringstream ss;
+		ss << "Monitor " << m_Monitors.size() << " departed. Status: " << status;
+		vddlog(NT_SUCCESS(status) ? "i" : "e", ss.str().c_str());
+
+		bool workerLeft;
+		{
+			std::lock_guard<std::mutex> lock(m_ProcessingThreadsMutex);
+			workerLeft = std::any_of(m_ProcessingThreads.begin(), m_ProcessingThreads.end(),
+				[monitor](const auto& entry) { return entry.first == monitor; });
+		}
+		if (workerLeft) {
+			vddlog("w", "A swap-chain worker is still registered for a departed monitor.");
+		}
+	}
+}
+
+NTSTATUS IndirectDeviceContext::SetMonitorCount(unsigned int requestedCount, std::string& result)
+{
+	std::lock_guard<std::mutex> lock(m_MonitorsMutex);
+	if (!m_AdapterReady) {
+		result = "ERROR ADAPTER_NOT_READY";
+		return STATUS_DEVICE_NOT_READY;
+	}
+
+	numVirtualDisplays = requestedCount; // used again if the adapter is re-created (D0 re-entry)
+	const unsigned int target = min(requestedCount, m_MaxMonitors);
+	if (target < m_Monitors.size()) {
+		RemoveMonitorsFrom(target);
+	}
+	else {
+		CreateMonitorsUpTo(target);
+	}
+
+	const auto now = static_cast<unsigned int>(m_Monitors.size());
+	if (now == requestedCount) {
+		result = "OK DISPLAYCOUNT " + std::to_string(now);
+		return STATUS_SUCCESS;
+	}
+	result = "PARTIAL DISPLAYCOUNT " + std::to_string(now) + " OF " + std::to_string(requestedCount);
+	if (requestedCount > m_MaxMonitors) {
+		result += " (restart the device to go above " + std::to_string(m_MaxMonitors) + ")";
+	}
+	return STATUS_UNSUCCESSFUL;
+}
+
+NTSTATUS IndirectDeviceContext::ReplugMonitors(std::string& result)
+{
+	std::lock_guard<std::mutex> lock(m_MonitorsMutex);
+	if (!m_AdapterReady) {
+		result = "ERROR ADAPTER_NOT_READY";
+		return STATUS_DEVICE_NOT_READY;
+	}
+
+	// Unplug first, so no mode or description callback reads the settings while they change.
+	RemoveMonitorsFrom(0);
+
+	const unsigned int previousCount = numVirtualDisplays;
+	try {
+		ReloadMonitorSettings();
+	}
+	catch (const std::exception& e) {
+		vddlog("e", (std::string("Reloading settings failed, keeping the previous count: ") + e.what()).c_str());
+		numVirtualDisplays = previousCount;
+	}
+	maincalc();
+	m_DisplayId.clear();
+	if (customDisplayId && HasIddCx111Feature(IDDCX_DEVICE_FEATURES_1_11_DISPLAY_ID_ONLY)) {
+		m_DisplayId = LoadDisplayId();
+	}
+	Options.Adapter.apply(m_Adapter);
+
+	CreateMonitorsUpTo(numVirtualDisplays);
+	result = "OK RELOADED " + std::to_string(m_Monitors.size());
+	return STATUS_SUCCESS;
+}
+
+IDDCX_MONITOR IndirectDeviceContext::CreateMonitor(unsigned int index)
+{
+	IDDCX_MONITOR arrivedMonitor = nullptr;
 	WDF_OBJECT_ATTRIBUTES attributes;
 	WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attributes, IndirectDeviceContextWrapper);
 	attributes.EvtCleanupCallback = [](WDFOBJECT object) {
@@ -3933,7 +4145,11 @@ void IndirectDeviceContext::CreateMonitor(unsigned int index)
 	info.MonitorType = DISPLAYCONFIG_OUTPUT_TECHNOLOGY_HDMI;
 	info.ConnectorIndex = index;
 	info.MonitorDescription.Size = sizeof(info.MonitorDescription);
-	CoCreateGuid(&info.MonitorContainerId);
+	// Stable per connector, so a monitor that is removed and added again (SETDISPLAYCOUNT) is the
+	// same container to Windows instead of a new device each time.
+	info.MonitorContainerId = { 0x9d70c0ff, 0x862c, 0x417e, { 0x99, 0x12, 0x20, 0x90, 0x83, 0xf8, 0x00, 0x00 } };
+	info.MonitorContainerId.Data4[6] = static_cast<BYTE>(index >> 8);
+	info.MonitorContainerId.Data4[7] = static_cast<BYTE>(index);
 
 	auto createMonitor = [&](IDDCX_MONITOR_DESCRIPTION_TYPE type, std::vector<BYTE>& descriptor) {
 		info.MonitorDescription.Type = type;
@@ -3963,7 +4179,7 @@ void IndirectDeviceContext::CreateMonitor(unsigned int index)
 		IDARG_OUT_MONITORARRIVAL arrived{};
 		status = IddCxMonitorArrival(created.MonitorObject, &arrived);
 		if (NT_SUCCESS(status)) {
-			m_Monitor = created.MonitorObject;
+			arrivedMonitor = created.MonitorObject;
 		}
 		else {
 			WdfObjectDelete(created.MonitorObject);
@@ -3974,7 +4190,7 @@ void IndirectDeviceContext::CreateMonitor(unsigned int index)
 	if (!m_DisplayId.empty()) {
 		if (NT_SUCCESS(createMonitor(IDDCX_MONITOR_DESCRIPTION_TYPE_DISPLAYID, m_DisplayId))) {
 			vddlog("i", "Monitor arrived with a standalone DisplayID descriptor.");
-			return;
+			return arrivedMonitor;
 		}
 		vddlog("w", "Windows rejected the DisplayID descriptor. Retrying with EDID.");
 	}
@@ -3982,6 +4198,7 @@ void IndirectDeviceContext::CreateMonitor(unsigned int index)
 	if (!NT_SUCCESS(status)) {
 		vddlog("e", ("Could not report the virtual monitor to Windows. Status: " + std::to_string(status)).c_str());
 	}
+	return arrivedMonitor;
 }
 
 NTSTATUS IndirectDeviceContext::AssignSwapChain(IDDCX_MONITOR Monitor, IDDCX_SWAPCHAIN SwapChain, LUID RenderAdapter, HANDLE NewFrameEvent)
