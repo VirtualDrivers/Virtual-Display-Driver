@@ -399,6 +399,7 @@ struct IndirectDeviceContextWrapper
 {
 	IndirectDeviceContext* pContext;
 	VirtualMonitorI2c* i2c;
+	HANDLE cursorEvent;
 
 	void Cleanup()
 	{
@@ -3927,6 +3928,12 @@ void IndirectDeviceContext::CreateMonitor(unsigned int index)
 		delete context->i2c;
 		context->i2c = nullptr;
 	};
+	attributes.EvtDestroyCallback = [](WDFOBJECT object) {
+		auto* context = WdfObjectGet_IndirectDeviceContextWrapper(object);
+		if (context->cursorEvent) {
+			CloseHandle(context->cursorEvent);
+		}
+	};
 
 	IDDCX_MONITOR_INFO info{};
 	info.Size = sizeof(info);
@@ -3986,6 +3993,7 @@ void IndirectDeviceContext::CreateMonitor(unsigned int index)
 
 NTSTATUS IndirectDeviceContext::AssignSwapChain(IDDCX_MONITOR Monitor, IDDCX_SWAPCHAIN SwapChain, LUID RenderAdapter, HANDLE NewFrameEvent)
 {
+	HANDLE mouseEvent = nullptr;
 	{
 		std::lock_guard<std::mutex> lock(m_ProcessingThreadsMutex);
 		const auto previous = std::find_if(m_ProcessingThreads.begin(), m_ProcessingThreads.end(),
@@ -4010,25 +4018,29 @@ NTSTATUS IndirectDeviceContext::AssignSwapChain(IDDCX_MONITOR Monitor, IDDCX_SWA
 			m_RetiredProcessors.splice(m_RetiredProcessors.end(), m_ProcessingThreads, previous);
 		}
 		ReapRetiredProcessors();
+
+		if (hardwareCursor)
+		{
+			// Keep the event valid across swap-chain changes, even if a later setup fails.
+			auto* context = WdfObjectGet_IndirectDeviceContextWrapper(Monitor);
+			if (!context->cursorEvent)
+			{
+				context->cursorEvent = CreateEventA(nullptr, FALSE, FALSE, nullptr);
+			}
+			mouseEvent = context->cursorEvent;
+		}
 	}
 
-	if (hardwareCursor)
+	if (mouseEvent)
 	{
-		HANDLE mouseEvent = CreateEventA(nullptr, FALSE, FALSE, "VirtualDisplayDriverMouse");
-		if (mouseEvent)
-		{
-			IDARG_IN_SETUP_HWCURSOR cursor = {};
-			cursor.CursorInfo.Size = sizeof(cursor.CursorInfo);
-			cursor.CursorInfo.ColorXorCursorSupport = IDDCX_XOR_CURSOR_SUPPORT_FULL;
-			cursor.CursorInfo.AlphaCursorSupport = alphaCursorSupport;
-			cursor.CursorInfo.MaxX = CursorMaxX;
-			cursor.CursorInfo.MaxY = CursorMaxY;
-			cursor.hNewCursorDataAvailable = mouseEvent;
-			if (!NT_SUCCESS(IddCxMonitorSetupHardwareCursor(Monitor, &cursor)))
-			{
-				CloseHandle(mouseEvent);
-			}
-		}
+		IDARG_IN_SETUP_HWCURSOR cursor = {};
+		cursor.CursorInfo.Size = sizeof(cursor.CursorInfo);
+		cursor.CursorInfo.ColorXorCursorSupport = IDDCX_XOR_CURSOR_SUPPORT_FULL;
+		cursor.CursorInfo.AlphaCursorSupport = alphaCursorSupport;
+		cursor.CursorInfo.MaxX = CursorMaxX;
+		cursor.CursorInfo.MaxY = CursorMaxY;
+		cursor.hNewCursorDataAvailable = mouseEvent;
+		IddCxMonitorSetupHardwareCursor(Monitor, &cursor);
 	}
 	return STATUS_SUCCESS;
 }
