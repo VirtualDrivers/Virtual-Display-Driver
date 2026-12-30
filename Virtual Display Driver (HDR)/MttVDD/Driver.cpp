@@ -2419,8 +2419,8 @@ void HandleClient(HANDLE hPipe) {
 				else {
 					vddlog("e", "Failed to update display count setting in XML. Applying it for this session only");
 				}
-				// Same rule as loadSettings(): a count of 0 means one monitor.
-				SetDisplayCount(newDisplayCount == 0 ? 1u : static_cast<unsigned int>(newDisplayCount));
+				// 0 removes every virtual monitor; the adapter and the pipe stay available.
+				SetDisplayCount(static_cast<unsigned int>(newDisplayCount));
 			}
 		}
 		else if (wcsncmp(buffer, L"GETSETTINGS", 11) == 0) {
@@ -2814,8 +2814,7 @@ void loadSettings() {
 				if (currentElement == L"count") {
 					monitorcount = stoi(wstring(pwszValue, cwchValue));
 					if (monitorcount == 0) {
-						monitorcount = 1;
-						vddlog("i", "Loading singular monitor (Monitor Count is not valid)");
+						vddlog("i", "Monitor count is 0, starting without a virtual monitor");
 					}
 				}
 				else if (currentElement == L"friendlyname") {
